@@ -1,0 +1,33 @@
+# Stories read as whole sentences (scripts/robot_piper_stories.py).
+# "= <card word> <title>" starts a story, then one sentence per line.
+# Text approved by the user on 2026-12-19.
+
+= cat The Cat and the Red Ball
+Once upon a time, there was a little cat.
+The cat had a red ball.
+One day, the ball rolled under the bed.
+"Oh no! Where is my ball?" said the cat.
+A small mouse came out with the ball.
+"Here is your ball," said the mouse.
+"Thank you!" said the cat.
+The cat and the mouse played together all day.
+
+= dog The Dog in the Rain
+Once upon a time, there was a brown dog.
+The dog liked to play in the park.
+One day, it started to rain.
+The dog saw a little duck under a tree.
+"Are you lost?" asked the dog.
+"Yes, I want to go home," said the duck.
+The dog walked with the duck to the river.
+"You are a good friend!" said the happy duck.
+
+= bird The Bird Who Could Not Fly
+Once upon a time, there was a blue bird.
+The little bird wanted to fly.
+She jumped one time, and she fell down.
+She jumped two times, and she fell down again.
+"Try again!" said her mom.
+The bird jumped three times.
+Up, up, up she went into the sky!
+"I can fly!" said the blue bird.

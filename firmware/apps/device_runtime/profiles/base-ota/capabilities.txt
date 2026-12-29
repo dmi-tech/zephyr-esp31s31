@@ -1,0 +1,6 @@
+ota:mcuboot-ab
+runtime:zephyr
+platform:esp32s3
+protocol:https
+link:wifi
+recovery:usb-serial-mcumgr

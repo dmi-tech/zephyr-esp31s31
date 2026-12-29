@@ -1,0 +1,98 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+.custom-switch {
+  background-color: #808080; /* greyColor khi tắt */
+  width: 40px;
+  height: 20px;
+  border-radius: 20px;
+  position: relative;
+  cursor: pointer;
+  outline: none;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.custom-switch:checked {
+  background-color: #171e4a; /* primary when enabled */
+}
+
+.custom-switch::before {
+  content: "";
+  position: absolute;
+  width: 16px; /* Kích thước nút trượt (thumb) */
+  height: 16px;
+  background-color: #ffffff; /* whiteColor cho thumb */
+  border-radius: 50%;
+  top: 2px;
+  left: 2px;
+  transition: transform 0.2s ease-in-out;
+}
+
+.custom-switch:checked::before {
+  transform: translateX(20px); /* Di chuyển thumb khi bật */
+}
+
+/* Touch-friendly improvements */
+.touch-manipulation {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Mobile optimizations */
+@media (max-width: 768px) {
+  /* Larger touch targets */
+  button,
+  a {
+    min-height: 44px;
+    min-width: 44px;
+  }
+
+  /* Better scrolling */
+  * {
+    -webkit-overflow-scrolling: touch;
+  }
+}
+
+/* Enhanced Input Field Focus States */
+input[type="text"],
+input[type="number"],
+input[type="password"],
+input[type="email"],
+select,
+textarea {
+  transition:
+    border-color 0.2s ease-in-out,
+    background-color 0.2s ease-in-out;
+}
+
+input[type="text"]:focus,
+input[type="number"]:focus,
+input[type="password"]:focus,
+input[type="email"]:focus,
+select:focus,
+textarea:focus {
+  border-color: #32353f;
+  outline: none;
+}
+
+/* Enhanced Button Hover States */
+button:not(:disabled):hover {
+  filter: brightness(0.95);
+}
+
+button:not(:disabled):active {
+  filter: brightness(0.9);
+}
+
+/* Card and Section Styling Enhancements */
+section.bg-white,
+div.bg-white[class*="rounded"] {
+  transition: background-color 0.2s ease-in-out;
+}
+
+/* Improve visual distinction for form elements */
+.border-2[class*="border-gray"] {
+  transition: border-color 0.2s ease-in-out;
+}

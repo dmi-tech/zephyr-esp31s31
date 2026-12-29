@@ -1,0 +1,11 @@
+#include "../../boards/esp32s3_devkitc_esp32s3_procpu.overlay"
+
+/ {
+	aliases {
+		watchdog0 = &wdt0;
+	};
+};
+
+&wdt0 {
+	status = "okay";
+};

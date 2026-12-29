@@ -1,0 +1,265 @@
+{
+  "schema_version": 1,
+  "firmwares": [
+    {
+      "id": "dmis31-board-check",
+      "board": "dmis31/esp32s31/hpcore",
+      "app": "device_runtime",
+      "profile": "board-check",
+      "channel": "default",
+      "target": "dmis31-robot",
+      "env": {
+        "DMIS31_PROFILE": "board-check"
+      },
+      "config": "apps/device_runtime/profiles/board-check/profile.conf",
+      "output": "build/dmis31/board-check"
+    },
+    {
+      "id": "dmis31-board-diagnostics",
+      "board": "dmis31/esp32s31/hpcore",
+      "app": "device_runtime",
+      "profile": "board-diagnostics",
+      "channel": "default",
+      "target": "dmis31-robot",
+      "env": {
+        "DMIS31_PROFILE": "board-diagnostics"
+      },
+      "config": "apps/device_runtime/profiles/board-diagnostics/profile.conf",
+      "output": "build/dmis31/board-diagnostics"
+    },
+    {
+      "id": "dmis31-board-ethernet",
+      "board": "dmis31/esp32s31/hpcore",
+      "app": "device_runtime",
+      "profile": "board-ethernet",
+      "channel": "default",
+      "target": "dmis31-robot",
+      "env": {
+        "DMIS31_PROFILE": "board-ethernet"
+      },
+      "config": "apps/device_runtime/profiles/board-ethernet/profile.conf",
+      "output": "build/dmis31/board-ethernet"
+    },
+    {
+      "id": "dmis31-board-lcd",
+      "board": "dmis31/esp32s31/hpcore",
+      "app": "device_runtime",
+      "profile": "board-lcd",
+      "channel": "default",
+      "target": "dmis31-robot",
+      "env": {
+        "DMIS31_PROFILE": "board-lcd"
+      },
+      "config": "apps/device_runtime/profiles/board-lcd/profile.conf",
+      "output": "build/dmis31/board-lcd"
+    },
+    {
+      "id": "dmis31-robot-demo",
+      "board": "dmis31/esp32s31/hpcore",
+      "app": "device_runtime",
+      "profile": "robot-demo",
+      "channel": "default",
+      "target": "dmis31-robot",
+      "env": {
+        "DMIS31_PROFILE": "robot-demo"
+      },
+      "config": "apps/device_runtime/profiles/robot-demo/profile.conf",
+      "output": "build/dmis31/robot-demo"
+    },
+    {
+      "id": "dmis31-robot-companion",
+      "board": "dmis31/esp32s31/hpcore",
+      "app": "device_runtime",
+      "profile": "robot-companion",
+      "channel": "default",
+      "target": "dmis31-robot",
+      "env": {
+        "DMIS31_PROFILE": "robot-companion"
+      },
+      "config": "apps/device_runtime/profiles/robot-companion/profile.conf",
+      "output": "build/dmis31/robot-companion"
+    },
+    {
+      "id": "dmis31-robot-turns",
+      "board": "dmis31/esp32s31/hpcore",
+      "app": "device_runtime",
+      "profile": "robot-turns",
+      "channel": "default",
+      "target": "dmis31-robot",
+      "env": {
+        "DMIS31_PROFILE": "robot-turns"
+      },
+      "config": "apps/device_runtime/profiles/robot-turns/profile.conf",
+      "output": "build/dmis31/robot-turns"
+    },
+    {
+      "id": "dmis31-robot-companion-ota",
+      "board": "dmis31/esp32s31/hpcore",
+      "app": "device_runtime",
+      "profile": "robot-companion-ota",
+      "channel": "default",
+      "target": "dmis31-ota",
+      "env": {
+        "DMIS31_PROFILE": "robot-companion-ota"
+      },
+      "config": "apps/device_runtime/profiles/robot-companion-ota/profile.conf",
+      "output": "build/dmis31/robot-companion-ota"
+    },
+    {
+      "id": "dmis31-robot-dialogue-ota",
+      "board": "dmis31/esp32s31/hpcore",
+      "app": "device_runtime",
+      "profile": "robot-dialogue-ota",
+      "channel": "default",
+      "target": "dmis31-ota",
+      "env": {
+        "DMIS31_PROFILE": "robot-dialogue-ota"
+      },
+      "config": "apps/device_runtime/profiles/robot-dialogue-ota/profile.conf",
+      "output": "build/dmis31/robot-dialogue-ota"
+    },
+    {
+      "id": "dmis31-robot-edge",
+      "board": "dmis31/esp32s31/hpcore",
+      "app": "device_runtime",
+      "profile": "robot-edge",
+      "channel": "default",
+      "target": "dmis31-robot",
+      "env": {
+        "DMIS31_PROFILE": "robot-edge"
+      },
+      "config": "apps/device_runtime/profiles/robot-edge/profile.conf",
+      "output": "build/dmis31/robot-edge"
+    },
+    {
+      "id": "dmis31-robot-edge-ota",
+      "board": "dmis31/esp32s31/hpcore",
+      "app": "device_runtime",
+      "profile": "robot-edge-ota",
+      "channel": "default",
+      "target": "dmis31-ota",
+      "env": {
+        "DMIS31_PROFILE": "robot-edge-ota"
+      },
+      "config": "apps/device_runtime/profiles/robot-edge-ota/profile.conf",
+      "output": "build/dmis31/robot-edge-ota"
+    },
+    {
+      "id": "dmis31-robot-mini",
+      "board": "dmis31/esp32s31/hpcore",
+      "app": "device_runtime",
+      "profile": "robot-mini",
+      "channel": "default",
+      "target": "dmis31-robot",
+      "env": {
+        "DMIS31_PROFILE": "robot-mini"
+      },
+      "config": "apps/device_runtime/profiles/robot-mini/profile.conf",
+      "output": "build/dmis31/robot-mini"
+    },
+    {
+      "id": "dmis31-robot-mini-ota",
+      "board": "dmis31/esp32s31/hpcore",
+      "app": "device_runtime",
+      "profile": "robot-mini-ota",
+      "channel": "default",
+      "target": "dmis31-ota",
+      "env": {
+        "DMIS31_PROFILE": "robot-mini-ota"
+      },
+      "config": "apps/device_runtime/profiles/robot-mini-ota/profile.conf",
+      "output": "build/dmis31/robot-mini-ota"
+    },
+    {
+      "id": "dmis31-robot-panel",
+      "board": "dmis31/esp32s31/hpcore",
+      "app": "device_runtime",
+      "profile": "robot-panel",
+      "channel": "default",
+      "target": "dmis31-robot",
+      "env": {
+        "DMIS31_PROFILE": "robot-panel"
+      },
+      "config": "apps/device_runtime/profiles/robot-panel/profile.conf",
+      "output": "build/dmis31/robot-panel"
+    },
+    {
+      "id": "dmis31-robot-qspi",
+      "board": "dmis31/esp32s31/hpcore",
+      "app": "device_runtime",
+      "profile": "robot-qspi",
+      "channel": "default",
+      "target": "dmis31-robot",
+      "env": {
+        "DMIS31_PROFILE": "robot-qspi"
+      },
+      "config": "apps/device_runtime/profiles/robot-qspi/profile.conf",
+      "output": "build/dmis31/robot-qspi"
+    },
+    {
+      "id": "dmis31-robot-qspi-ota",
+      "board": "dmis31/esp32s31/hpcore",
+      "app": "device_runtime",
+      "profile": "robot-qspi-ota",
+      "channel": "default",
+      "target": "dmis31-ota",
+      "env": {
+        "DMIS31_PROFILE": "robot-qspi-ota"
+      },
+      "config": "apps/device_runtime/profiles/robot-qspi-ota/profile.conf",
+      "output": "build/dmis31/robot-qspi-ota"
+    },
+    {
+      "id": "dmis31-robot-qspi-touch",
+      "board": "dmis31/esp32s31/hpcore",
+      "app": "device_runtime",
+      "profile": "robot-qspi-touch",
+      "channel": "default",
+      "target": "dmis31-robot",
+      "env": {
+        "DMIS31_PROFILE": "robot-qspi-touch"
+      },
+      "config": "apps/device_runtime/profiles/robot-qspi-touch/profile.conf",
+      "output": "build/dmis31/robot-qspi-touch"
+    },
+    {
+      "id": "dmis31-robot-qspi-touch-ota",
+      "board": "dmis31/esp32s31/hpcore",
+      "app": "device_runtime",
+      "profile": "robot-qspi-touch-ota",
+      "channel": "default",
+      "target": "dmis31-ota",
+      "env": {
+        "DMIS31_PROFILE": "robot-qspi-touch-ota"
+      },
+      "config": "apps/device_runtime/profiles/robot-qspi-touch-ota/profile.conf",
+      "output": "build/dmis31/robot-qspi-touch-ota"
+    },
+    {
+      "id": "dmis31-robot-wifi",
+      "board": "dmis31/esp32s31/hpcore",
+      "app": "device_runtime",
+      "profile": "robot-wifi",
+      "channel": "default",
+      "target": "dmis31-robot",
+      "env": {
+        "DMIS31_PROFILE": "robot-wifi"
+      },
+      "config": "apps/device_runtime/profiles/robot-wifi/profile.conf",
+      "output": "build/dmis31/robot-wifi"
+    },
+    {
+      "id": "dmis31-robot-wifi-ota",
+      "board": "dmis31/esp32s31/hpcore",
+      "app": "device_runtime",
+      "profile": "robot-wifi-ota",
+      "channel": "default",
+      "target": "dmis31-ota",
+      "env": {
+        "DMIS31_PROFILE": "robot-wifi-ota"
+      },
+      "config": "apps/device_runtime/profiles/robot-wifi-ota/profile.conf",
+      "output": "build/dmis31/robot-wifi-ota"
+    }
+  ]
+}

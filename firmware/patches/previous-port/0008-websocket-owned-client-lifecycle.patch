@@ -1,0 +1,140 @@
+diff --git a/include/zephyr/net/websocket.h b/include/zephyr/net/websocket.h
+index 790a2e936b9..f7da1e62c1e 100644
+--- a/include/zephyr/net/websocket.h
++++ b/include/zephyr/net/websocket.h
+@@ -204,6 +204,24 @@ int websocket_disconnect(int ws_sock);
+  */
+ int websocket_register(int http_sock, uint8_t *recv_buf, size_t recv_buf_len);
+ 
++/**
++ * Register an already verified/upgraded client connection with single-owner
++ * lifetime. The caller must serialize all operations, including closing.
++ * Peer CLOSE/EOF never releases the descriptor. Close exactly once using
++ * websocket_close_client_owned() (or zsock_close() to abort without sending).
++ * The underlying socket and receive buffer remain owned by the caller.
++ */
++int websocket_register_client_owned(int http_sock, uint8_t *recv_buf, size_t recv_buf_len);
++
++/**
++ * Send a masked final CLOSE with a timeout in [0, 5000] milliseconds, then
++ * release the owned WebSocket descriptor even if sending fails. A negative
++ * send result still consumes the descriptor; invalidate it immediately.
++ * Invalid arguments return an error without consuming the descriptor.
++ * This never closes the underlying socket. No concurrent operations allowed.
++ */
++int websocket_close_client_owned(int ws_sock, int32_t timeout);
++
+ /**
+  * @brief Unregister a websocket. This is called when we no longer need
+  *        the underlying "real" socket. This will close first the websocket
+diff --git a/subsys/net/lib/websocket/websocket.c b/subsys/net/lib/websocket/websocket.c
+index cbaeee68135..74f0708418e 100644
+--- a/subsys/net/lib/websocket/websocket.c
++++ b/subsys/net/lib/websocket/websocket.c
+@@ -113,6 +113,8 @@ static struct websocket_context *websocket_get(void)
+ 
+ 		websocket_context_ref(&contexts[i]);
+ 		ctx = &contexts[i];
++		ctx->owner_driven_close = 0;
++		ctx->peer_closed = 0;
+ 		break;
+ 	}
+ 
+@@ -433,8 +435,11 @@ static int websocket_internal_disconnect(struct websocket_context *ctx)
+ 
+ 	NET_DBG("[%p] Disconnecting", ctx);
+ 
+-	ret = websocket_send_msg(ctx->sock, NULL, 0, WEBSOCKET_OPCODE_CLOSE,
+-				 ctx->is_client, true, SYS_FOREVER_MS);
++	ret = 0;
++	if (!ctx->owner_driven_close) {
++		ret = websocket_send_msg(ctx->sock, NULL, 0, WEBSOCKET_OPCODE_CLOSE,
++					 ctx->is_client, true, SYS_FOREVER_MS);
++	}
+ 	if (ret < 0) {
+ 		NET_DBG("[%p] Failed to send close message (err %d).", ctx, ret);
+ 	}
+@@ -986,6 +992,10 @@ int websocket_recv_msg(int ws_sock, uint8_t *buf, size_t buf_len,
+ 	}
+ #endif /* CONFIG_NET_TEST */
+ 
++	if (ctx->owner_driven_close && ctx->peer_closed) {
++		return -ENOTCONN;
++	}
++
+ 	do {
+ 		size_t parsed_count;
+ 
+@@ -1075,7 +1085,13 @@ int websocket_recv_msg(int ws_sock, uint8_t *buf, size_t buf_len,
+ 		}
+ 	}
+ 
+-	if (ctx->message_type == WEBSOCKET_FLAG_CLOSE) {
++	if (ctx->owner_driven_close && (ctx->message_type & WEBSOCKET_FLAG_CLOSE)) {
++		if (!(ctx->message_type & WEBSOCKET_FLAG_FINAL) || ctx->message_len > 125) {
++			ctx->peer_closed = 1;
++			return -EPROTO;
++		}
++		ctx->peer_closed = (ctx->parser_remaining == 0);
++	} else if (ctx->message_type == WEBSOCKET_FLAG_CLOSE) {
+ 		return websocket_internal_disconnect(ctx);
+ 	}
+ 
+@@ -1254,6 +1270,42 @@ static struct websocket_context *websocket_search(int sock)
+ 	return ctx;
+ }
+ 
++int websocket_register_client_owned(int sock, uint8_t *recv_buf, size_t recv_buf_len)
++{
++	if (recv_buf == NULL || recv_buf_len == 0) {
++		return -EINVAL;
++	}
++
++	int fd = websocket_register(sock, recv_buf, recv_buf_len);
++
++	if (fd >= 0) {
++		struct websocket_context *ctx = websocket_search(fd);
++
++		ctx->is_client = 1;
++		ctx->owner_driven_close = 1;
++	}
++	return fd;
++}
++
++int websocket_close_client_owned(int sock, int32_t timeout)
++{
++	struct websocket_context *ctx = websocket_search(sock);
++
++	if (ctx == NULL || !ctx->owner_driven_close) {
++		return -ENOENT;
++	}
++	if (timeout < 0 || timeout > 5000) {
++		return -EINVAL;
++	}
++
++	const uint8_t normal_close[] = {0x03, 0xe8}; /* Status 1000, network byte order. */
++	int ret = websocket_send_msg(sock, normal_close, sizeof(normal_close), WEBSOCKET_OPCODE_CLOSE,
++				     true, true, timeout);
++	int close_ret = zsock_close(sock);
++
++	return ret < 0 ? ret : (close_ret < 0 ? -errno : 0);
++}
++
+ int websocket_unregister(int sock)
+ {
+ 	struct websocket_context *ctx;
+diff --git a/subsys/net/lib/websocket/websocket_internal.h b/subsys/net/lib/websocket/websocket_internal.h
+index 09a48d56959..e0de62ddc52 100644
+--- a/subsys/net/lib/websocket/websocket_internal.h
++++ b/subsys/net/lib/websocket/websocket_internal.h
+@@ -123,6 +123,10 @@ __net_socket struct websocket_context {
+ 
+ 	/** 1 if this websocket is a client, 0 if a server */
+ 	uint8_t is_client : 1;
++
++	/** Opt-in single-owner lifetime; receiving CLOSE never releases this context. */
++	uint8_t owner_driven_close : 1;
++	uint8_t peer_closed : 1;
+ };
+ 
+ #if defined(CONFIG_NET_TEST)

@@ -1,0 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+&eth { status = "disabled"; };
+&mdio { status = "disabled"; };
+&wifi { status = "okay"; };

@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+
+config BOARD_DMIS31
+	select SOC_ESP32S31_HPCORE if BOARD_DMIS31_ESP32S31_HPCORE
+	select SOC_ESP32S31_REV_0_0

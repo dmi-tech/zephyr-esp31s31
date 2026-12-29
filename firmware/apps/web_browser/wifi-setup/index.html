@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OTAFleet · Wi-Fi setup</title>
+<style>
+*{box-sizing:border-box}body{margin:0;padding:24px 16px;background:#f2f5f1;color:#143e39;font:16px system-ui,sans-serif}main{max-width:520px;margin:0 auto;background:white;padding:24px;border:1px solid #cedbd5;border-radius:16px}h1{font-size:26px;margin:8px 0 16px}p{line-height:1.5}label{display:block;margin-top:18px;font-weight:600}input{display:block;width:100%;padding:13px;margin-top:7px;border:1px solid #a7b9b2;border-radius:8px;font:inherit}input:focus-visible,button:focus-visible{outline:3px solid #317e70;outline-offset:3px}button{margin-top:24px;padding:14px;width:100%;background:#143e39;color:white;border:0;border-radius:8px;font:600 16px system-ui}small{display:block;line-height:1.5;color:#53665f;margin-top:8px}details{margin-top:20px}summary{cursor:pointer}.notice{padding:12px;background:#fff5df;border-radius:8px}
+</style><main><small>OTAFLEET · LOCAL DEVICE SETUP</small><h1>Connect to Wi-Fi</h1>
+<p>This page is served directly by your board. No app or Internet connection is needed to enter settings.</p>
+<p class="notice">Use the PIN on your setup card. Keep this temporary Wi-Fi connection even if your phone says “No Internet”.</p>
+<form method="post" action="/v1/wifi" autocomplete="off">
+<!--FORM_STATE-->
+<label for="ssid">New Wi-Fi name (SSID)</label><input id="ssid" name="ssid" maxlength="32" required autocapitalize="none" spellcheck="false">
+<label for="psk">New Wi-Fi password</label><input id="psk" name="psk" type="password" minlength="8" maxlength="63" required autocomplete="new-password">
+<details><summary>Private network / DNS settings</summary><small>Leave blank to use DHCP. Your new network must be able to reach your organization's private OTAFleet service.</small>
+<label for="dns">DNS IPv4 (optional)</label><input id="dns" name="dns" inputmode="decimal" maxlength="15" placeholder="From your network administrator">
+<label for="fallback">Fallback DNS IPv4 (optional)</label><input id="fallback" name="dns_fallback" inputmode="decimal" maxlength="15"></details>
+<button type="submit">Save and test connection</button><small>The board will restart and test the new settings. If authenticated OTAFleet connectivity fails, it restores the previous Wi-Fi. Saving is not a success confirmation.</small>
+</form></main></html>

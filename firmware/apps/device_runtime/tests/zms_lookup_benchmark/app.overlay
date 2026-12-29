@@ -1,0 +1,4 @@
+/* Deliberately small: aged fixtures must exercise garbage collection. */
+&storage_partition {
+	reg = <0x000fc000 0x00020000>;
+};

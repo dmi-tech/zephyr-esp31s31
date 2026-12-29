@@ -1,0 +1,31 @@
+From: DMIS31 board port
+Subject: [PATCH] soc: espressif: esp32s31: invalidate L1 cache after flash MMU remap
+
+The dmis31-test image (602 KB) hung on every power-on after
+"libc heap size", at its first call into flash-resident code
+(esprv_int_set_vectored, IROM). The loader remaps IROM/DROM and
+re-enables the cache without dropping L1 lines the ROM left for the
+same virtual addresses while it read the image. ESP32-P4 already
+invalidates these ranges; do the same on ESP32-S31.
+
+--- a/soc/espressif/common/loader.c
++++ b/soc/espressif/common/loader.c
+@@ -331,6 +331,18 @@
+ 				 app_irom_vaddr_align, map->irom_size);
+ 	cache_hal_enable(CACHE_LL_LEVEL_EXT_MEM, CACHE_TYPE_ALL);
+ #else
++#if defined(CONFIG_SOC_SERIES_ESP32S31)
++	/*
++	 * As on ESP32-P4: the ROM reads the image through the flash cache
++	 * (SHA check), so L1 lines for these virtual addresses can still hold
++	 * data from the ROM's mapping. Invalidate them before the first call
++	 * into flash-resident code.
++	 */
++	cache_ll_invalidate_addr(CACHE_LL_LEVEL_ALL, CACHE_TYPE_ALL, CACHE_LL_ID_ALL,
++				 app_drom_vaddr_align, map->drom_size);
++	cache_ll_invalidate_addr(CACHE_LL_LEVEL_ALL, CACHE_TYPE_ALL, CACHE_LL_ID_ALL,
++				 app_irom_vaddr_align, map->irom_size);
++#endif
+ 	cache_hal_enable(1, CACHE_TYPE_ALL);
+ #endif /* CONFIG_SOC_SERIES_ESP32 */
+ 

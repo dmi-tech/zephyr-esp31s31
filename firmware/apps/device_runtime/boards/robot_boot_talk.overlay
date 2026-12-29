@@ -1,0 +1,16 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Turn-taking voice control. IO61 is sampled only after boot.
+ * Keep it released during reset unless entering the ROM programmer. */
+#include <zephyr/dt-bindings/gpio/gpio.h>
+/ {
+    /* This particular panel reports phantom releases. Display only:
+     * a touch event must never open, interrupt or teach a voice session. */
+    chosen {
+        /delete-property/ zephyr,touch;
+    };
+    zephyr,user {
+        talk-gpios = <&gpio1 29 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>;
+        dmi-boot-talk = <1>;
+    };
+};
+&ft6336 { status = "disabled"; };

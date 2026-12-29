@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: Apache-2.0
+description: |
+  NV3041A 480x272 TFT controller with GRAM on a QSPI bus, as driven by
+  apps/dmis31_robot (src/lcd_nv3041a.c) and, as a Zephyr display device for
+  LVGL, by samples/dmis31_display (display_nv3041a.c). The parent SPI controller must run
+  half-duplex with four data lines (D0..D3 in its pinctrl).
+
+  Protocol: every transaction starts with an opcode byte and a 24-bit address
+  sent on D0 only (0x02 + command for a register write, 0x32 + RAMWR 0x2C for
+  pixels), then parameters on D0 or pixels on D0..D3.
+
+compatible: "dmi,nv3041a"
+
+# a Zephyr display device in samples/dmis31_display (display_nv3041a.c)
+class: display
+
+include: spi-device.yaml
+
+properties:
+  width:
+    type: int
+    default: 480
+  height:
+    type: int
+    default: 272
+  reset-gpios:
+    type: phandle-array
+    description: Panel reset, active low.
+  madctl:
+    type: int
+    default: 0x00
+    description: Memory access control (rotation, BGR) written at init.

@@ -1,0 +1,116 @@
+DMIS31: coordinate RMII receiver startup, count RX quality before recycling, serialize PHY page access.
+
+--- a/drivers/ethernet/eth_esp32.c
++++ b/drivers/ethernet/eth_esp32.c
+@@ -66,6 +66,9 @@
+ };
+ 
+ struct eth_esp32_dev_data {
++#ifdef CONFIG_DMIS31_RMII_RECOVERY
++	bool started;
++#endif
+ 	struct net_if *iface;
+ 	uint8_t mac_addr[6];
+ 	emac_hal_context_t hal;
+@@ -416,6 +419,13 @@
+ 		if (desc_iter->RDES0.LastDescriptor) {
+ 			frame_count++;
+ 			if (frame_count == 1 && first_desc != NULL) {
++#ifdef CONFIG_DMIS31_RMII_RECOVERY
++				/* Validate may return the descriptor to DMA. Count first. */
++				extern void dmis31_rx_quality(bool error, bool crc);
++
++				dmis31_rx_quality(desc_iter->RDES0.ErrSummary,
++						  desc_iter->RDES0.CRCErr);
++#endif
+ 				frame_len = eth_esp32_validate_rx_frame(dev_data, first_desc,
+ 									desc_iter);
+ 				last_desc = desc_iter;
+@@ -633,6 +643,15 @@
+ 	return res;
+ }
+ 
++#ifdef CONFIG_DMIS31_RMII_RECOVERY
++void dmis31_rx_collect(const struct device *dev, bool active)
++{
++	struct eth_esp32_dev_data *data = dev->data;
++
++	emac_ll_forward_err_frame_enable(data->hal.dma_regs, active);
++}
++#endif
++
+ static void phy_link_state_changed(const struct device *phy_dev __unused,
+ 				   struct phy_link_state *state,
+ 				   void *user_data)
+@@ -640,6 +659,14 @@
+ 	struct net_if *iface = (struct net_if *)user_data;
+ 	struct eth_esp32_dev_data *const dev_data = net_if_get_device(iface)->data;
+ 
++#ifdef CONFIG_DMIS31_RMII_RECOVERY
++	/* Do not sample across the transition between 25 MHz and 2.5 MHz.
++	 * Leave descriptor ownership and pending TX completions untouched.
++	 */
++	if (dev_data->started) {
++		emac_ll_receive_enable(dev_data->hal.mac_regs, false);
++	}
++#endif
+ 	if (state->is_up) {
+ 		eth_speed_t speed = ETH_SPEED_10M;
+ 
+@@ -666,6 +693,15 @@
+ 		emac_hal_set_duplex(&dev_data->hal, PHY_LINK_IS_FULL_DUPLEX(state->speed)
+ 							    ? ETH_DUPLEX_FULL
+ 							    : ETH_DUPLEX_HALF);
++#ifdef CONFIG_DMIS31_RMII_RECOVERY
++		if (!dev_data->started) {
++			emac_hal_start(&dev_data->hal);
++			dev_data->started = true;
++		} else {
++			emac_ll_receive_enable(dev_data->hal.mac_regs, true);
++			emac_hal_receive_poll_demand(&dev_data->hal);
++		}
++#endif
+ 	}
+ 
+ 	net_eth_carrier_set(iface, state->is_up);
+@@ -859,7 +895,9 @@
+ 		k_thread_name_set(tid, "esp32_eth");
+ 	}
+ 
++#ifndef CONFIG_DMIS31_RMII_RECOVERY
+ 	emac_hal_start(&dev_data->hal);
++#endif
+ 
+ 	return 0;
+ 
+--- a/drivers/ethernet/phy/phy_mii.c
++++ b/drivers/ethernet/phy/phy_mii.c
+@@ -75,6 +75,28 @@
+ 
+ 	return mdio_write(cfg->mdio, cfg->phy_addr, reg_addr, value);
+ }
++
++#ifdef CONFIG_DMIS31_RMII_RECOVERY
++/* The generic per-register API does not lock out the MII monitor across
++ * page switches. Keep the entire vendor transaction under this lock.
++ */
++int dmis31_mii_rx_adjust(const struct device *dev, unsigned step)
++{
++	struct phy_mii_dev_data *data = dev->data;
++	extern int dmis31_rtl_rx_offset(const struct device *phy, unsigned step);
++	int ret;
++
++	k_mutex_lock(&data->mutex, K_FOREVER);
++	if (step && (data->autoneg_in_progress || !data->state.is_up ||
++		     !PHY_LINK_IS_SPEED_10M(data->state.speed))) {
++		ret = -EAGAIN;
++	} else {
++		ret = dmis31_rtl_rx_offset(dev, step);
++	}
++	k_mutex_unlock(&data->mutex);
++	return ret;
++}
++#endif
+ 
+ static int read_gigabit_supported_flag(const struct device *dev, bool *supported)
+ {

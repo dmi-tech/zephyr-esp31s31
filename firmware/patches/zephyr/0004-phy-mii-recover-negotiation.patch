@@ -1,0 +1,93 @@
+DMIS31: confirm carrier, retry incomplete negotiation and republish mode changes.
+
+--- a/drivers/ethernet/phy/phy_mii.c
++++ b/drivers/ethernet/phy/phy_mii.c
+@@ -44,6 +44,7 @@
+ 	struct k_work_delayable monitor_work;
+ 	bool gigabit_supported;
+ 	bool autoneg_in_progress;
++	bool refresh_pending;
+ 	k_timepoint_t autoneg_timeout;
+ };
+ 
+@@ -187,9 +188,19 @@
+ 		return -EIO;
+ 	}
+ 
++	/* A latched loss can hide a complete renegotiation between polls.
++	 * Retain the refresh across MDIO failures and negotiation timeouts.
++	 */
++	if (!(bmsr_reg & MII_BMSR_LINK_STATUS)) {
++		data->refresh_pending = data->state.is_up;
++		if (phy_mii_reg_read(dev, MII_BMSR, &bmsr_reg) < 0) {
++			return -EIO;
++		}
++	}
+ 	link_up = IS_BIT_SET(bmsr_reg, MII_BMSR_LINK_STATUS_BIT);
+ 	/* If link is down, we can stop here. */
+ 	if (!link_up) {
++		data->refresh_pending = false;
+ 		data->state.speed = 0;
+ 		if (link_up != data->state.is_up) {
+ 			data->state.is_up = false;
+@@ -207,6 +218,7 @@
+ 	if (!IS_BIT_SET(bmcr_reg, MII_BMCR_AUTONEG_ENABLE_BIT)) {
+ 		enum phy_link_speed new_speed = phy_mii_get_link_speed_bmcr_reg(dev, bmcr_reg);
+ 
++		data->refresh_pending = false;
+ 		if ((data->state.speed != new_speed) || !data->state.is_up) {
+ 			data->state.is_up = true;
+ 			data->state.speed = new_speed;
+@@ -222,16 +234,14 @@
+ 		return -EAGAIN;
+ 	}
+ 
+-	/* If auto-negotiation is enabled and the link was already up last time we checked,
+-	 * we can return immediately, as the link state has not changed.
+-	 * If the link was down, we will start the auto-negotiation sequence.
++	/* Only reuse the previous mode for an uninterrupted link. */
++	if (data->state.is_up && !data->refresh_pending) {
++		return -EAGAIN;
++	}
++
++	/* Publish up only after speed and duplex are known. Otherwise a
++	 * timeout or MDIO error suppresses all later polls with carrier up.
+ 	 */
+-	if (data->state.is_up) {
+-		return -EAGAIN;
+-	}
+-
+-	data->state.is_up = true;
+-
+ 	LOG_DBG("PHY (%d) Starting MII PHY auto-negotiate sequence", cfg->phy_addr);
+ 
+ 	data->autoneg_timeout = sys_timepoint_calc(K_MSEC(CONFIG_PHY_AUTONEG_TIMEOUT_MS));
+@@ -244,6 +254,7 @@
+ 	const struct phy_mii_dev_config *const cfg = dev->config;
+ 	struct phy_mii_dev_data *const data = dev->data;
+ 
++	const enum phy_link_speed old_speed = data->state.speed;
+ 	uint16_t anar_reg = 0;
+ 	uint16_t bmsr_reg = 0;
+ 	uint16_t anlpar_reg = 0;
+@@ -313,6 +324,12 @@
+ 		data->state.speed = LINK_HALF_10BASE;
+ 	}
+ 
++	if (data->refresh_pending) {
++		data->refresh_pending = false;
++		if (data->state.is_up && data->state.speed == old_speed) {
++			return -EAGAIN;
++		}
++	}
+ 	data->state.is_up = true;
+ 
+ 	LOG_INF("PHY (%d) Link speed %s Mb, %s duplex",
+@@ -405,6 +422,7 @@
+ 		ret = phy_mii_cfg_link_autoneg(dev, adv_speeds, data->gigabit_supported);
+ 		if (ret >= 0) {
+ 			LOG_DBG("PHY (%d) Starting MII PHY auto-negotiate sequence", cfg->phy_addr);
++			data->refresh_pending = false;
+ 			data->autoneg_in_progress = true;
+ 			data->autoneg_timeout =
+ 				sys_timepoint_calc(K_MSEC(CONFIG_PHY_AUTONEG_TIMEOUT_MS));

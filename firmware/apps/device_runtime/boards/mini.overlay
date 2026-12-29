@@ -1,0 +1,29 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* ST7735S remains on the base board. Rewire ES8311 BCLK to H1-9.
+ * Write-only SPI frees H1-15 for the amplifier. */
+&uart2 { status = "disabled"; };
+&i2s0_robot {
+    group1 {
+        pinmux = <I2S0_O_BCK_GPIO35>, <I2S0_O_WS_GPIO42>, <I2S0_O_SD_GPIO34>;
+    };
+};
+&pinctrl {
+    spim2_lcd: spim2_lcd {
+        group1 {
+            pinmux = <SPIM2_MOSI_GPIO36>, <SPIM2_SCLK_GPIO40>;
+        };
+    };
+};
+&dma_axi { status = "okay"; };
+&spi2 {
+    pinctrl-0 = <&spim2_lcd>;
+    pinctrl-names = "default";
+    dma-enabled;
+    dmas = <&dma_axi 0>, <&dma_axi 1>;
+    dma-names = "rx", "tx";
+};
+/ {
+    zephyr,user {
+        spk-en-gpios = <&gpio1 5 GPIO_ACTIVE_HIGH>;
+    };
+};

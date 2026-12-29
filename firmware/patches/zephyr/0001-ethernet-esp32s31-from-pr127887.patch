@@ -1,0 +1,1485 @@
+ESP32-S31 Ethernet (EMAC) support, taken from upstream Zephyr PR #127887
+https://github.com/zephyrproject-rtos/zephyr/pull/127887 (fetched 2026-12-12,
+head a2edb43db26, based on 66352b24010). The PR's first ten commits, rebased by
+git apply --3way onto the pinned Zephyr 467e846b12 without conflicts:
+
+  fa5b40ce8b7 drivers: ethernet: esp32: request tx completion interrupts
+  969e5c03ed0 drivers: ethernet: phy: yt8521: add yt8531 id and rgmii delays
+  4f2c5a69af6 drivers: ethernet: esp32: use gpio ll calls for the emac iomux
+  4b39b18a076 drivers: ethernet: esp32: follow the phy link speed and duplex
+  810bc297814 drivers: ethernet: esp32: add rgmii support
+  2dea6756539 drivers: ethernet: esp32: copy frames without bounce buffers
+  0088ea7001e drivers: ethernet: esp32: keep draining the rx ring after a drop
+  235b8b5b529 drivers: ethernet: esp32: yield the rx thread under load
+  91d2a4946d0 dts: riscv: espressif: esp32s31: add ethernet node
+  e8b283a26ac drivers: ethernet: esp32: enable esp32s31
+
+Left out: the coreboard board/sample commits (a8007da8904, b021bbf99ab,
+a2edb43db26); DMIS31 carries its own RMII + RTL8201F description.
+Drop this patch once the pinned Zephyr contains the PR.
+
+diff --git a/drivers/ethernet/Kconfig.esp32 b/drivers/ethernet/Kconfig.esp32
+index ae6b3bc2c06..1e465ad04f0 100644
+--- a/drivers/ethernet/Kconfig.esp32
++++ b/drivers/ethernet/Kconfig.esp32
+@@ -6,7 +6,7 @@
+ menuconfig ETH_ESP32
+ 	bool "ESP32 Ethernet driver"
+ 	default y
+-	depends on SOC_SERIES_ESP32 || SOC_SERIES_ESP32P4
++	depends on SOC_SERIES_ESP32 || SOC_SERIES_ESP32P4 || SOC_SERIES_ESP32S31
+ 	depends on DT_HAS_ESPRESSIF_ESP32_ETH_ENABLED
+ 	select ETH_PHY_DRIVER
+ 	help
+@@ -20,11 +20,18 @@ config ETH_ESP32_RX_THREAD_STACK_SIZE
+ 
+ config ETH_ESP32_RX_THREAD_PRIORITY
+ 	int "ESP32 Ethernet receive thread priority"
++	default -1 if SOC_SERIES_ESP32S31
+ 	default 2
++	help
++	  Priority of the thread that hands received frames to the network
++	  stack and returns the DMA descriptors. At the cooperative priority
++	  of the network stack threads, it takes turns with them, so the DMA
++	  receive ring is drained under load.
+ 
+ config ETH_ESP32_DMA_BUFFER_SIZE
+ 	int "Ethernet DMA buffer size (Byte)"
+ 	range 256 1600
++	default 1600 if SOC_SERIES_ESP32S31
+ 	default 512
+ 	help
+ 	  Set the size of each buffer used by Ethernet MAC DMA.
+@@ -32,6 +39,7 @@ config ETH_ESP32_DMA_BUFFER_SIZE
+ config ETH_ESP32_DMA_RX_BUFFER_NUM
+ 	int "Amount of Ethernet DMA Rx buffers"
+ 	range 3 30
++	default 20 if SOC_SERIES_ESP32S31
+ 	default 10
+ 	help
+ 	  Number of DMA receive buffers. Each buffer's size is
+diff --git a/drivers/ethernet/eth_esp32.c b/drivers/ethernet/eth_esp32.c
+index fb9d790860a..1f16711367a 100644
+--- a/drivers/ethernet/eth_esp32.c
++++ b/drivers/ethernet/eth_esp32.c
+@@ -36,9 +36,11 @@ LOG_MODULE_REGISTER(eth_esp32, CONFIG_ETHERNET_LOG_LEVEL);
+ #define MAC_RESET_TIMEOUT_MS 100
+ #define ETH_CRC_LENGTH       4
+ 
++#define ETH_ESP32_RGMII ESP32_EMAC_DT_IS_RGMII(DT_DRV_INST(0))
++
+ BUILD_ASSERT(DT_INST_ENUM_HAS_VALUE(0, phy_connection_type, rmii) ||
+-	     DT_INST_ENUM_HAS_VALUE(0, phy_connection_type, mii),
+-	     "Unsupported PHY interface type. Only RMII and MII are supported.");
++	     DT_INST_ENUM_HAS_VALUE(0, phy_connection_type, mii) || ETH_ESP32_RGMII,
++	     "Unsupported PHY interface type. Only RMII, MII and RGMII are supported.");
+ 
+ /*
+  * On SoCs with L2 cache (ESP32-P4), DMA data is accessed by the CPU
+@@ -70,17 +72,16 @@ struct eth_esp32_dev_data {
+ 	struct eth_esp32_dma_data *dma;
+ 	eth_dma_rx_descriptor_t *rx_desc;
+ 	eth_dma_tx_descriptor_t *tx_desc;
+-	uint8_t txb[NET_ETH_MAX_FRAME_SIZE];
+-	uint8_t rxb[NET_ETH_MAX_FRAME_SIZE];
+ 	uint8_t *dma_rx_buf[CONFIG_ETH_ESP32_DMA_RX_BUFFER_NUM];
+ 	uint8_t *dma_tx_buf[CONFIG_ETH_ESP32_DMA_TX_BUFFER_NUM];
+ #if defined(CONFIG_PTP_CLOCK_ESP32)
+ 	const struct device *ptp_clock;
+-	struct net_ptp_time rx_timestamp;
+-	bool rx_timestamp_valid;
+ #endif
+ 	struct k_sem int_sem;
+ 	struct k_sem tx_sem;
++#if SOC_EMAC_SUPPORT_1000M
++	soc_module_clk_t rgmii_clk;
++#endif
+ 
+ 	K_KERNEL_STACK_MEMBER(rx_thread_stack, CONFIG_ETH_ESP32_RX_THREAD_STACK_SIZE);
+ 	struct k_thread rx_thread;
+@@ -187,13 +188,11 @@ static void eth_esp32_reset_desc_chain(struct eth_esp32_dev_data *dev_data)
+ 				     (eth_dma_tx_descriptor_t *)ADDR_CPU_TO_DMA(dev_data->tx_desc));
+ }
+ 
+-static uint32_t eth_esp32_transmit_frame(struct eth_esp32_dev_data *dev_data, uint8_t *buf,
+-					 uint32_t length, struct net_pkt *pkt)
++static int eth_esp32_transmit_frame(struct eth_esp32_dev_data *dev_data, struct net_pkt *pkt,
++				    uint32_t length)
+ {
+ #if defined(CONFIG_PTP_CLOCK_ESP32)
+ 	const bool timestamp = net_pkt_is_tx_timestamping(pkt);
+-#else
+-	ARG_UNUSED(pkt);
+ #endif
+ 	uint32_t bufcount = 0;
+ 	uint32_t lastlen = length;
+@@ -216,14 +215,26 @@ static uint32_t eth_esp32_transmit_frame(struct eth_esp32_dev_data *dev_data, ui
+ 	eth_dma_tx_descriptor_t *first_desc = dev_data->tx_desc;
+ #endif
+ 
+-	/* Fill descriptors */
+ 	for (size_t i = 0; i < bufcount; i++) {
+ 		if (desc_iter->TDES0.Own != EMAC_LL_DMADESC_OWNER_CPU) {
+ 			return 0;
+ 		}
++		desc_iter = tx_desc_next(dev_data, desc_iter);
++	}
++
++	/* Fill descriptors, reading the frame straight into the DMA buffers */
++	net_pkt_cursor_init(pkt);
++	desc_iter = dev_data->tx_desc;
++	for (size_t i = 0; i < bufcount; i++) {
++		uint32_t chunk = (i == (bufcount - 1)) ? lastlen : CONFIG_ETH_ESP32_DMA_BUFFER_SIZE;
++
++		if (net_pkt_read(pkt, ADDR_DMA_TO_CPU(desc_iter->Buffer1Addr), chunk) != 0) {
++			return -EIO;
++		}
+ 
+ 		desc_iter->TDES0.FirstSegment = 0;
+ 		desc_iter->TDES0.LastSegment = 0;
++		desc_iter->TDES0.InterruptOnComplete = 0;
+ 
+ 		if (i == 0) {
+ 			desc_iter->TDES0.FirstSegment = 1;
+@@ -233,17 +244,10 @@ static uint32_t eth_esp32_transmit_frame(struct eth_esp32_dev_data *dev_data, ui
+ 		}
+ 		if (i == (bufcount - 1)) {
+ 			desc_iter->TDES0.LastSegment = 1;
+-			desc_iter->TDES1.TransmitBuffer1Size = lastlen;
+-			memcpy(ADDR_DMA_TO_CPU(desc_iter->Buffer1Addr),
+-			       buf + i * CONFIG_ETH_ESP32_DMA_BUFFER_SIZE, lastlen);
+-			sentout += lastlen;
+-		} else {
+-			desc_iter->TDES1.TransmitBuffer1Size = CONFIG_ETH_ESP32_DMA_BUFFER_SIZE;
+-			memcpy(ADDR_DMA_TO_CPU(desc_iter->Buffer1Addr),
+-			       buf + i * CONFIG_ETH_ESP32_DMA_BUFFER_SIZE,
+-			       CONFIG_ETH_ESP32_DMA_BUFFER_SIZE);
+-			sentout += CONFIG_ETH_ESP32_DMA_BUFFER_SIZE;
++			desc_iter->TDES0.InterruptOnComplete = 1;
+ 		}
++		desc_iter->TDES1.TransmitBuffer1Size = chunk;
++		sentout += chunk;
+ 		desc_iter = tx_desc_next(dev_data, desc_iter);
+ 	}
+ 
+@@ -266,7 +270,7 @@ static uint32_t eth_esp32_transmit_frame(struct eth_esp32_dev_data *dev_data, ui
+ 
+ 		while (first_desc->TDES0.Own == EMAC_LL_DMADESC_OWNER_DMA) {
+ 			if (sys_timepoint_expired(ts_deadline)) {
+-				return sentout;
++				return (int)sentout;
+ 			}
+ 			k_yield();
+ 		}
+@@ -283,7 +287,7 @@ static uint32_t eth_esp32_transmit_frame(struct eth_esp32_dev_data *dev_data, ui
+ 	}
+ #endif
+ 
+-	return sentout;
++	return (int)sentout;
+ }
+ 
+ static void eth_esp32_flush_rx_frame(struct eth_esp32_dev_data *dev_data,
+@@ -363,13 +367,14 @@ static uint32_t eth_esp32_validate_rx_frame(struct eth_esp32_dev_data *dev_data,
+ 	return ret_len;
+ }
+ 
+-static uint32_t eth_esp32_receive_frame(struct eth_esp32_dev_data *dev_data, uint8_t *buf,
+-					uint32_t size, uint32_t *frames_remaining)
++static struct net_pkt *eth_esp32_receive_frame(struct eth_esp32_dev_data *dev_data,
++					       uint32_t *frames_remaining)
+ {
+ 	eth_dma_rx_descriptor_t *desc_iter = eth_esp32_find_rx_start(dev_data);
+ 	eth_dma_rx_descriptor_t *first_desc = NULL;
+-	uint32_t ret_len = 0;
+-	uint32_t copy_len = 0;
++	eth_dma_rx_descriptor_t *last_desc = NULL;
++	struct net_pkt *pkt;
++	uint32_t frame_len = 0;
+ 	uint32_t used_descs = 0;
+ 	uint32_t frame_count = 0;
+ 
+@@ -387,40 +392,45 @@ static uint32_t eth_esp32_receive_frame(struct eth_esp32_dev_data *dev_data, uin
+ 		if (desc_iter->RDES0.LastDescriptor) {
+ 			frame_count++;
+ 			if (frame_count == 1 && first_desc != NULL) {
+-				ret_len = eth_esp32_validate_rx_frame(dev_data, first_desc,
+-								      desc_iter);
+-				if (ret_len == 0) {
+-					return 0;
+-				}
++				frame_len = eth_esp32_validate_rx_frame(dev_data, first_desc,
++									desc_iter);
++				last_desc = desc_iter;
+ 			}
+ 		}
+ 		desc_iter = rx_desc_next(dev_data, desc_iter);
+ 	}
+ 
+-	*frames_remaining = (frame_count > 1) ? (frame_count - 1) : 0;
++	if (last_desc == NULL) {
++		return NULL;
++	}
++
++	*frames_remaining = frame_count - 1;
+ 
+-	if (ret_len == 0 || first_desc == NULL) {
+-		return 0;
++	if (frame_len == 0) {
++		return NULL;
+ 	}
+ 
+-	/* Copy frame data */
+-	copy_len = (ret_len > size) ? size : ret_len;
+-	desc_iter = first_desc;
+-	uint32_t remaining = copy_len;
+-
+-	while (remaining > CONFIG_ETH_ESP32_DMA_BUFFER_SIZE) {
+-		memcpy(buf, ADDR_DMA_TO_CPU(desc_iter->Buffer1Addr),
+-		       CONFIG_ETH_ESP32_DMA_BUFFER_SIZE);
+-		buf += CONFIG_ETH_ESP32_DMA_BUFFER_SIZE;
+-		remaining -= CONFIG_ETH_ESP32_DMA_BUFFER_SIZE;
+-		desc_iter->RDES0.Own = EMAC_LL_DMADESC_OWNER_DMA;
+-		desc_iter = rx_desc_next(dev_data, desc_iter);
++	pkt = net_pkt_rx_alloc_with_buffer(dev_data->iface, frame_len, NET_AF_UNSPEC, 0, K_NO_WAIT);
++	if (pkt == NULL) {
++		eth_stats_update_errors_rx(dev_data->iface);
++		LOG_DBG("Could not allocate rx buffer");
++		eth_esp32_drop_rx_frame(dev_data, first_desc, last_desc);
++		return NULL;
+ 	}
+-	memcpy(buf, ADDR_DMA_TO_CPU(desc_iter->Buffer1Addr), remaining);
+ 
+-	/* Return descriptors including any that held CRC */
+-	while (!desc_iter->RDES0.LastDescriptor) {
+-		desc_iter->RDES0.Own = EMAC_LL_DMADESC_OWNER_DMA;
++	/* Copy frame data straight from the DMA buffers, CRC excluded */
++	desc_iter = first_desc;
++	for (uint32_t remaining = frame_len; remaining > 0U;) {
++		uint32_t chunk = MIN(remaining, (uint32_t)CONFIG_ETH_ESP32_DMA_BUFFER_SIZE);
++
++		if (net_pkt_write(pkt, ADDR_DMA_TO_CPU(desc_iter->Buffer1Addr), chunk) != 0) {
++			LOG_ERR("Unable to write frame into the pkt");
++			eth_stats_update_errors_rx(dev_data->iface);
++			net_pkt_unref(pkt);
++			eth_esp32_drop_rx_frame(dev_data, first_desc, last_desc);
++			return NULL;
++		}
++		remaining -= chunk;
+ 		desc_iter = rx_desc_next(dev_data, desc_iter);
+ 	}
+ 
+@@ -428,29 +438,38 @@ static uint32_t eth_esp32_receive_frame(struct eth_esp32_dev_data *dev_data, uin
+ 	/*
+ 	 * The capture is reported in the last descriptor of the frame. A
+ 	 * timestamp is only present when the MAC snapshotted this frame,
+-	 * which it does for PTP frames only, so it must be latched here
+-	 * before the descriptor is handed back to the DMA.
++	 * which it does for PTP frames only.
+ 	 */
+-	dev_data->rx_timestamp_valid = desc_iter->RDES0.TSAvailIPChecksumErrGiantFrame &&
+-				       !desc_iter->ExtendedStatus.TimestampDropped;
+-	if (dev_data->rx_timestamp_valid) {
+-		dev_data->rx_timestamp.second = desc_iter->TimeStampHigh;
+-		dev_data->rx_timestamp.nanosecond = desc_iter->TimeStampLow;
++	if (last_desc->RDES0.TSAvailIPChecksumErrGiantFrame &&
++	    !last_desc->ExtendedStatus.TimestampDropped) {
++		struct net_ptp_time ts = {
++			.second = last_desc->TimeStampHigh,
++			.nanosecond = last_desc->TimeStampLow,
++		};
++
++		net_pkt_set_timestamp(pkt, &ts);
++		net_pkt_set_rx_timestamping(pkt, true);
+ 	}
+ #endif
+ 
+-	desc_iter->RDES0.Own = EMAC_LL_DMADESC_OWNER_DMA;
+-
+-	dev_data->rx_desc = rx_desc_next(dev_data, desc_iter);
++	/* Return descriptors including any that held CRC */
++	eth_esp32_flush_rx_frame(dev_data, first_desc, last_desc);
++	dev_data->rx_desc = rx_desc_next(dev_data, last_desc);
+ 	emac_hal_receive_poll_demand(&dev_data->hal);
+ 
+-	return copy_len;
++	return pkt;
+ }
+ 
+ static enum ethernet_hw_caps eth_esp32_caps(const struct device *dev __unused,
+ 					    struct net_if *iface __unused)
+ {
+-	return ETHERNET_LINK_10BASE | ETHERNET_LINK_100BASE;
++	enum ethernet_hw_caps caps = ETHERNET_LINK_10BASE | ETHERNET_LINK_100BASE;
++
++	if (ETH_ESP32_RGMII) {
++		caps |= ETHERNET_LINK_1000BASE;
++	}
++
++	return caps;
+ }
+ 
+ static int eth_esp32_set_config(const struct device *dev,
+@@ -481,10 +500,6 @@ static int eth_esp32_send(const struct device *dev, struct net_pkt *pkt)
+ 	struct eth_esp32_dev_data *dev_data = dev->data;
+ 	size_t len = net_pkt_get_len(pkt);
+ 
+-	if (net_pkt_read(pkt, dev_data->txb, len)) {
+-		return -EIO;
+-	}
+-
+ 	/*
+ 	 * transmit_frame returns 0 when the next TX descriptor is still owned
+ 	 * by the DMA. Wait for the TX-finish interrupt to recycle one and
+@@ -495,7 +510,12 @@ static int eth_esp32_send(const struct device *dev, struct net_pkt *pkt)
+ 	k_timepoint_t deadline = sys_timepoint_calc(K_MSEC(100));
+ 
+ 	do {
+-		if (eth_esp32_transmit_frame(dev_data, dev_data->txb, len, pkt) == len) {
++		int ret = eth_esp32_transmit_frame(dev_data, pkt, len);
++
++		if (ret < 0) {
++			return ret;
++		}
++		if ((size_t)ret == len) {
+ 			return 0;
+ 		}
+ 	} while (k_sem_take(&dev_data->tx_sem, sys_timepoint_timeout(deadline)) == 0);
+@@ -503,41 +523,6 @@ static int eth_esp32_send(const struct device *dev, struct net_pkt *pkt)
+ 	return -EIO;
+ }
+ 
+-static struct net_pkt *eth_esp32_rx(
+-	struct eth_esp32_dev_data *const dev_data, uint32_t *frames_remaining)
+-{
+-	uint32_t receive_len = eth_esp32_receive_frame(dev_data, dev_data->rxb,
+-						       sizeof(dev_data->rxb), frames_remaining);
+-	if (receive_len == 0) {
+-		/* Nothing to receive */
+-		return NULL;
+-	}
+-
+-	struct net_pkt *pkt = net_pkt_rx_alloc_with_buffer(dev_data->iface, receive_len,
+-							   NET_AF_UNSPEC, 0, K_NO_WAIT);
+-	if (pkt == NULL) {
+-		eth_stats_update_errors_rx(dev_data->iface);
+-		LOG_ERR("Could not allocate rx buffer");
+-		return NULL;
+-	}
+-
+-	if (net_pkt_write(pkt, dev_data->rxb, receive_len) != 0) {
+-		LOG_ERR("Unable to write frame into the pkt");
+-		eth_stats_update_errors_rx(dev_data->iface);
+-		net_pkt_unref(pkt);
+-		return NULL;
+-	}
+-
+-#if defined(CONFIG_PTP_CLOCK_ESP32)
+-	if (dev_data->rx_timestamp_valid) {
+-		net_pkt_set_timestamp(pkt, &dev_data->rx_timestamp);
+-		net_pkt_set_rx_timestamping(pkt, true);
+-	}
+-#endif
+-
+-	return pkt;
+-}
+-
+ FUNC_NORETURN static void eth_esp32_rx_thread(void *arg1, void *arg2, void *arg3)
+ {
+ 	const struct device *dev = arg1;
+@@ -545,6 +530,7 @@ FUNC_NORETURN static void eth_esp32_rx_thread(void *arg1, void *arg2, void *arg3
+ 	DEVICE_DT_INST_ASSUME_ANY(dev);
+ 
+ 	struct eth_esp32_dev_data *const dev_data = dev->data;
++	uint32_t rx_work = 0U;
+ 
+ 	ARG_UNUSED(arg2);
+ 	ARG_UNUSED(arg3);
+@@ -560,15 +546,19 @@ FUNC_NORETURN static void eth_esp32_rx_thread(void *arg1, void *arg2, void *arg3
+ 		uint32_t frames_remaining;
+ 
+ 		do {
+-			struct net_pkt *pkt = eth_esp32_rx(
+-				dev_data, &frames_remaining);
+-			if (pkt == NULL) {
+-				break;
++			struct net_pkt *pkt = eth_esp32_receive_frame(dev_data, &frames_remaining);
++
++			if (pkt != NULL) {
++				if (net_recv_data(dev_data->iface, pkt) < 0) {
++					/* Upper layers are not ready to receive packets */
++					net_pkt_unref(pkt);
++				}
+ 			}
+ 
+-			if (net_recv_data(dev_data->iface, pkt) < 0) {
+-				/* Upper layers are not ready to receive packets */
+-				net_pkt_unref(pkt);
++			rx_work++;
++			if (rx_work == CONFIG_ETH_ESP32_DMA_RX_BUFFER_NUM) {
++				rx_work = 0U;
++				k_yield();
+ 			}
+ 		} while (frames_remaining > 0);
+ 
+@@ -624,6 +614,35 @@ static void phy_link_state_changed(const struct device *phy_dev __unused,
+ 				   void *user_data)
+ {
+ 	struct net_if *iface = (struct net_if *)user_data;
++	struct eth_esp32_dev_data *const dev_data = net_if_get_device(iface)->data;
++
++	if (state->is_up) {
++		eth_speed_t speed = ETH_SPEED_10M;
++
++		if (PHY_LINK_IS_SPEED_1000M(state->speed)) {
++			speed = ETH_SPEED_1000M;
++		} else if (PHY_LINK_IS_SPEED_100M(state->speed)) {
++			speed = ETH_SPEED_100M;
++		}
++
++#if SOC_EMAC_SUPPORT_1000M
++		if (ETH_ESP32_RGMII &&
++		    esp32_emac_rgmii_link_speed(dev_data->rgmii_clk, state->speed) != 0) {
++			LOG_ERR("Failed to set the RGMII TX clock");
++			net_eth_carrier_off(iface);
++			return;
++		}
++#endif
++#if !defined(CONFIG_SOC_SERIES_ESP32)
++		if (DT_INST_ENUM_HAS_VALUE(0, phy_connection_type, rmii)) {
++			esp32_emac_rmii_link_speed(state->speed);
++		}
++#endif
++		emac_hal_set_speed(&dev_data->hal, speed);
++		emac_hal_set_duplex(&dev_data->hal, PHY_LINK_IS_FULL_DUPLEX(state->speed)
++							    ? ETH_DUPLEX_FULL
++							    : ETH_DUPLEX_HALF);
++	}
+ 
+ 	net_eth_carrier_set(iface, state->is_up);
+ }
+@@ -669,22 +688,25 @@ int eth_esp32_initialize(const struct device *dev)
+ 	/* Initialize HAL context */
+ 	emac_hal_init(&dev_data->hal);
+ 
+-	/* Configure ISR */
+-	res = esp_intr_alloc(
+-		DT_IRQ_BY_IDX(DT_NODELABEL(eth), 0, irq),
+-		ESP_PRIO_TO_FLAGS(DT_IRQ_BY_IDX(DT_NODELABEL(eth), 0, priority)) |
+-			ESP_INT_FLAGS_CHECK(DT_IRQ_BY_IDX(DT_NODELABEL(eth), 0, flags)) |
+-			ESP_INTR_FLAG_IRAM,
+-		eth_esp32_isr, (void *)(uintptr_t)dev, NULL);
+-	if (res != 0) {
+-		goto err;
+-	}
+-
+-	/* Configure phy for Media-Independent Interface (MII) or
+-	 * Reduced Media-Independent Interface (RMII) mode
++	/* Configure phy for Media-Independent Interface (MII), Reduced
++	 * Media-Independent Interface (RMII) or Reduced Gigabit
++	 * Media-Independent Interface (RGMII) mode
+ 	 */
+ 
+-	if (DT_INST_ENUM_HAS_VALUE(0, phy_connection_type, rmii)) {
++	if (ETH_ESP32_RGMII) {
++#if SOC_EMAC_SUPPORT_1000M
++		res = esp32_emac_iomux_init_rgmii_pinctrl(cfg->pcfg);
++		if (res != 0) {
++			goto err;
++		}
++
++		res = esp32_emac_rgmii_clock_init(&dev_data->rgmii_clk);
++		if (res != 0) {
++			LOG_ERR("Failed to configure the RGMII clock");
++			goto err;
++		}
++#endif
++	} else if (DT_INST_ENUM_HAS_VALUE(0, phy_connection_type, rmii)) {
+ 		int rmii_clk_gpio = -1;
+ 
+ 		res = esp32_emac_iomux_init_rmii_pinctrl(cfg->pcfg, &rmii_clk_gpio);
+@@ -734,7 +756,7 @@ int eth_esp32_initialize(const struct device *dev)
+ 	}
+ 	if (!reset_success) {
+ 		res = -ETIMEDOUT;
+-		goto err;
++		goto err_clk;
+ 	}
+ 
+ 	/* Set dma_burst_len as ETH_DMA_BURST_LEN_32 by default */
+@@ -775,10 +797,21 @@ int eth_esp32_initialize(const struct device *dev)
+ 
+ 	res = generate_mac_addr(dev_data->mac_addr);
+ 	if (res != 0) {
+-		goto err;
++		goto err_clk;
+ 	}
+ 	emac_hal_set_address(&dev_data->hal, dev_data->mac_addr);
+ 
++	/* Configure ISR */
++	res = esp_intr_alloc(
++		DT_IRQ_BY_IDX(DT_NODELABEL(eth), 0, irq),
++		ESP_PRIO_TO_FLAGS(DT_IRQ_BY_IDX(DT_NODELABEL(eth), 0, priority)) |
++			ESP_INT_FLAGS_CHECK(DT_IRQ_BY_IDX(DT_NODELABEL(eth), 0, flags)) |
++			ESP_INTR_FLAG_IRAM,
++		eth_esp32_isr, (void *)(uintptr_t)dev, NULL);
++	if (res != 0) {
++		goto err_clk;
++	}
++
+ 	k_tid_t tid = k_thread_create(
+ 		&dev_data->rx_thread, dev_data->rx_thread_stack,
+ 		K_KERNEL_STACK_SIZEOF(dev_data->rx_thread_stack),
+@@ -794,6 +827,12 @@ int eth_esp32_initialize(const struct device *dev)
+ 
+ 	return 0;
+ 
++err_clk:
++#if SOC_EMAC_SUPPORT_1000M
++	if (ETH_ESP32_RGMII) {
++		esp32_emac_rgmii_clock_deinit(dev_data->rgmii_clk);
++	}
++#endif
+ err:
+ 	return res;
+ }
+diff --git a/drivers/ethernet/eth_esp32_priv.h b/drivers/ethernet/eth_esp32_priv.h
+index 35c71ef2c00..dd55f02cad2 100644
+--- a/drivers/ethernet/eth_esp32_priv.h
++++ b/drivers/ethernet/eth_esp32_priv.h
+@@ -10,14 +10,28 @@
+ 
+ #include <zephyr/drivers/pinctrl.h>
+ #include <zephyr/dt-bindings/pinctrl/esp-pinctrl-common.h>
++#include <zephyr/net/phy.h>
+ 
+ #include <esp_clk_tree.h>
+ #include <esp_private/esp_clk_tree_common.h>
++#include <hal/emac_ll.h>
+ #include <hal/emac_periph.h>
++#include <hal/gpio_ll.h>
+ #include <soc/gpio_periph.h>
+ #include <soc/io_mux_reg.h>
+-#if SOC_EMAC_USE_MULTI_IO_MUX
+-#include <hal/gpio_ll.h>
++#if SOC_EMAC_SUPPORT_1000M
++#include <hal/emac_clk.h>
++#endif
++
++/* True when the node selects RGMII on a SoC with a gigabit capable MAC */
++#if SOC_EMAC_SUPPORT_1000M
++#define ESP32_EMAC_DT_IS_RGMII(node_id)                                                            \
++	(DT_ENUM_HAS_VALUE(node_id, phy_connection_type, rgmii) ||                                 \
++	 DT_ENUM_HAS_VALUE(node_id, phy_connection_type, rgmii_id) ||                              \
++	 DT_ENUM_HAS_VALUE(node_id, phy_connection_type, rgmii_rxid) ||                            \
++	 DT_ENUM_HAS_VALUE(node_id, phy_connection_type, rgmii_txid))
++#else
++#define ESP32_EMAC_DT_IS_RGMII(node_id) 0
+ #endif
+ 
+ /*
+@@ -50,7 +64,8 @@ static inline void esp32_emac_iomux_output(const emac_iomux_info_t *pin, uint32_
+ 	if (pin == NULL) {
+ 		return;
+ 	}
+-	PIN_FUNC_SELECT(GPIO_PIN_MUX_REG[pin->gpio_num], pin->func);
++	emac_ll_gpio_init(NULL, pin->gpio_num);
++	gpio_ll_func_sel(&GPIO, pin->gpio_num, pin->func);
+ 	ARG_UNUSED(sig_idx);
+ }
+ 
+@@ -59,8 +74,9 @@ static inline void esp32_emac_iomux_input(const emac_iomux_info_t *pin, uint32_t
+ 	if (pin == NULL) {
+ 		return;
+ 	}
+-	PIN_INPUT_ENABLE(GPIO_PIN_MUX_REG[pin->gpio_num]);
+-	PIN_FUNC_SELECT(GPIO_PIN_MUX_REG[pin->gpio_num], pin->func);
++	emac_ll_gpio_init(NULL, pin->gpio_num);
++	gpio_ll_input_enable(&GPIO, pin->gpio_num);
++	gpio_ll_func_sel(&GPIO, pin->gpio_num, pin->func);
+ #if SOC_EMAC_USE_MULTI_IO_MUX
+ 	/*
+ 	 * On P4, tell the peripheral to read input from IOMUX pad
+@@ -98,23 +114,18 @@ static inline void esp32_emac_iomux_init_rmii(int gpio_tx_en, int gpio_txd0, int
+ 			       emac_io_idx.mii_rxd1_i_idx);
+ }
+ 
+-/*
+- * Read the RMII GPIOs from the pinctrl-0 "default" state and route them
+- * through the dedicated EMAC IOMUX. RMII pads bypass the GPIO matrix, so
+- * pinctrl_apply_state() is not used; the cells only carry (slot, GPIO)
+- * pairs (see ESP32_RMII_PINMUX). REF_CLK is returned via clk_gpio.
++/* Collect the GPIO of each EMAC IOMUX slot from the pinctrl-0 "default" state.
++ * The EMAC data plane pads bypass the GPIO matrix, so pinctrl_apply_state()
++ * is not used: the cells only carry (slot, GPIO) pairs (see
++ * ESP32_RMII_PINMUX). Slots not listed are set to -1.
+  */
+-static inline int esp32_emac_iomux_init_rmii_pinctrl(const struct pinctrl_dev_config *pcfg,
+-						     int *clk_gpio)
++static inline int esp32_emac_pinctrl_gpios(const struct pinctrl_dev_config *pcfg, int *gpios,
++					   size_t count)
+ {
+ 	const struct pinctrl_state *state;
+-	int gpios[ESP_RMII_SLOT_COUNT];
+ 	int res;
+ 
+-	BUILD_ASSERT(ESP_RMII_SLOT_COUNT == ESP_RMII_RXD1 + 1,
+-		     "ESP_RMII_SLOT_COUNT out of sync with the ESP_RMII_* slots");
+-
+-	for (int i = 0; i < ESP_RMII_SLOT_COUNT; i++) {
++	for (size_t i = 0; i < count; i++) {
+ 		gpios[i] = -1;
+ 	}
+ 
+@@ -133,11 +144,31 @@ static inline int esp32_emac_iomux_init_rmii_pinctrl(const struct pinctrl_dev_co
+ 		uint32_t slot = (cell >> ESP32_RMII_SLOT_SHIFT) & ESP32_RMII_SLOT_MASK;
+ 		int gpio = (cell >> ESP32_PIN_NUM_SHIFT) & ESP32_PIN_NUM_MASK;
+ 
+-		if (slot < ARRAY_SIZE(gpios)) {
++		if (slot < count) {
+ 			gpios[slot] = gpio;
+ 		}
+ 	}
+ 
++	return 0;
++}
++
++/* Route the RMII GPIOs of the pinctrl-0 "default" state through the
++ * dedicated EMAC IOMUX. REF_CLK is returned via clk_gpio.
++ */
++static inline int esp32_emac_iomux_init_rmii_pinctrl(const struct pinctrl_dev_config *pcfg,
++						     int *clk_gpio)
++{
++	int gpios[ESP_RMII_SLOT_COUNT];
++	int res;
++
++	BUILD_ASSERT(ESP_RMII_SLOT_COUNT == ESP_RMII_RXD1 + 1,
++		     "ESP_RMII_SLOT_COUNT out of sync with the ESP_RMII_* slots");
++
++	res = esp32_emac_pinctrl_gpios(pcfg, gpios, ARRAY_SIZE(gpios));
++	if (res != 0) {
++		return res;
++	}
++
+ 	esp32_emac_iomux_init_rmii(gpios[ESP_RMII_TX_EN], gpios[ESP_RMII_TXD0],
+ 				   gpios[ESP_RMII_TXD1], gpios[ESP_RMII_CRS_DV],
+ 				   gpios[ESP_RMII_RXD0], gpios[ESP_RMII_RXD1]);
+@@ -194,8 +225,8 @@ static inline void esp32_emac_iomux_rmii_clk_input(int gpio_num)
+ 
+ 	pin = esp32_emac_iomux_find(emac_rmii_iomux_pins.clki, gpio_num);
+ 	if (pin != NULL) {
+-		PIN_INPUT_ENABLE(GPIO_PIN_MUX_REG[pin->gpio_num]);
+-		PIN_FUNC_SELECT(GPIO_PIN_MUX_REG[pin->gpio_num], pin->func);
++		gpio_ll_input_enable(&GPIO, pin->gpio_num);
++		gpio_ll_func_sel(&GPIO, pin->gpio_num, pin->func);
+ 	}
+ }
+ #endif
+@@ -206,81 +237,244 @@ static inline void esp32_emac_iomux_init_mii(void)
+ 
+ 	/*
+ 	 * ESP32 EMAC uses dedicated IOMUX pins, not GPIO matrix.
+-	 * Only PIN_FUNC_SELECT is needed to route signals.
++	 * Only the IOMUX function select is needed to route signals.
+ 	 */
+ 
+ 	/* TX_CLK - input */
+ 	pin = emac_mii_iomux_pins.clk_tx;
+ 	if (pin != NULL) {
+-		PIN_INPUT_ENABLE(GPIO_PIN_MUX_REG[pin->gpio_num]);
+-		PIN_FUNC_SELECT(GPIO_PIN_MUX_REG[pin->gpio_num], pin->func);
++		gpio_ll_input_enable(&GPIO, pin->gpio_num);
++		gpio_ll_func_sel(&GPIO, pin->gpio_num, pin->func);
+ 	}
+ 
+ 	/* TX_EN - output */
+ 	pin = emac_mii_iomux_pins.tx_en;
+ 	if (pin != NULL) {
+-		PIN_FUNC_SELECT(GPIO_PIN_MUX_REG[pin->gpio_num], pin->func);
++		gpio_ll_func_sel(&GPIO, pin->gpio_num, pin->func);
+ 	}
+ 
+ 	/* TXD0-3 - outputs */
+ 	pin = emac_mii_iomux_pins.txd0;
+ 	if (pin != NULL) {
+-		PIN_FUNC_SELECT(GPIO_PIN_MUX_REG[pin->gpio_num], pin->func);
++		gpio_ll_func_sel(&GPIO, pin->gpio_num, pin->func);
+ 	}
+ 
+ 	pin = emac_mii_iomux_pins.txd1;
+ 	if (pin != NULL) {
+-		PIN_FUNC_SELECT(GPIO_PIN_MUX_REG[pin->gpio_num], pin->func);
++		gpio_ll_func_sel(&GPIO, pin->gpio_num, pin->func);
+ 	}
+ 
+ 	pin = emac_mii_iomux_pins.txd2;
+ 	if (pin != NULL) {
+-		PIN_FUNC_SELECT(GPIO_PIN_MUX_REG[pin->gpio_num], pin->func);
++		gpio_ll_func_sel(&GPIO, pin->gpio_num, pin->func);
+ 	}
+ 
+ 	pin = emac_mii_iomux_pins.txd3;
+ 	if (pin != NULL) {
+-		PIN_FUNC_SELECT(GPIO_PIN_MUX_REG[pin->gpio_num], pin->func);
++		gpio_ll_func_sel(&GPIO, pin->gpio_num, pin->func);
+ 	}
+ 
+ 	/* RX_CLK - input */
+ 	pin = emac_mii_iomux_pins.clk_rx;
+ 	if (pin != NULL) {
+-		PIN_INPUT_ENABLE(GPIO_PIN_MUX_REG[pin->gpio_num]);
+-		PIN_FUNC_SELECT(GPIO_PIN_MUX_REG[pin->gpio_num], pin->func);
++		gpio_ll_input_enable(&GPIO, pin->gpio_num);
++		gpio_ll_func_sel(&GPIO, pin->gpio_num, pin->func);
+ 	}
+ 
+ 	/* RX_DV - input */
+ 	pin = emac_mii_iomux_pins.rx_dv;
+ 	if (pin != NULL) {
+-		PIN_INPUT_ENABLE(GPIO_PIN_MUX_REG[pin->gpio_num]);
+-		PIN_FUNC_SELECT(GPIO_PIN_MUX_REG[pin->gpio_num], pin->func);
++		gpio_ll_input_enable(&GPIO, pin->gpio_num);
++		gpio_ll_func_sel(&GPIO, pin->gpio_num, pin->func);
+ 	}
+ 
+ 	/* RXD0-3 - inputs */
+ 	pin = emac_mii_iomux_pins.rxd0;
+ 	if (pin != NULL) {
+-		PIN_INPUT_ENABLE(GPIO_PIN_MUX_REG[pin->gpio_num]);
+-		PIN_FUNC_SELECT(GPIO_PIN_MUX_REG[pin->gpio_num], pin->func);
++		gpio_ll_input_enable(&GPIO, pin->gpio_num);
++		gpio_ll_func_sel(&GPIO, pin->gpio_num, pin->func);
+ 	}
+ 
+ 	pin = emac_mii_iomux_pins.rxd1;
+ 	if (pin != NULL) {
+-		PIN_INPUT_ENABLE(GPIO_PIN_MUX_REG[pin->gpio_num]);
+-		PIN_FUNC_SELECT(GPIO_PIN_MUX_REG[pin->gpio_num], pin->func);
++		gpio_ll_input_enable(&GPIO, pin->gpio_num);
++		gpio_ll_func_sel(&GPIO, pin->gpio_num, pin->func);
+ 	}
+ 
+ 	pin = emac_mii_iomux_pins.rxd2;
+ 	if (pin != NULL) {
+-		PIN_INPUT_ENABLE(GPIO_PIN_MUX_REG[pin->gpio_num]);
+-		PIN_FUNC_SELECT(GPIO_PIN_MUX_REG[pin->gpio_num], pin->func);
++		gpio_ll_input_enable(&GPIO, pin->gpio_num);
++		gpio_ll_func_sel(&GPIO, pin->gpio_num, pin->func);
+ 	}
+ 
+ 	pin = emac_mii_iomux_pins.rxd3;
+ 	if (pin != NULL) {
+-		PIN_INPUT_ENABLE(GPIO_PIN_MUX_REG[pin->gpio_num]);
+-		PIN_FUNC_SELECT(GPIO_PIN_MUX_REG[pin->gpio_num], pin->func);
++		gpio_ll_input_enable(&GPIO, pin->gpio_num);
++		gpio_ll_func_sel(&GPIO, pin->gpio_num, pin->func);
++	}
++}
++
++#if !defined(CONFIG_SOC_SERIES_ESP32)
++/* Divide the 50 MHz RMII reference down to the RX/TX clock of the given link
++ * speed: 25 MHz at 100 Mbps and 2.5 MHz at 10 Mbps.
++ */
++static inline void esp32_emac_rmii_link_speed(enum phy_link_speed speed)
++{
++	emac_ll_clock_rmii_rx_tx_div(NULL, PHY_LINK_IS_SPEED_10M(speed) ? 19 : 1);
++}
++#endif
++
++#if SOC_EMAC_SUPPORT_1000M
++#define ESP32_EMAC_RGMII_CLK_HZ  MHZ(125)
++#define ESP32_EMAC_RGMII_CLK_PPM 100U
++
++/* Route the RGMII GPIOs of the pinctrl-0 "default" state through the
++ * dedicated EMAC IOMUX. Slots not listed use the first IOMUX option.
++ */
++static inline int esp32_emac_iomux_init_rgmii_pinctrl(const struct pinctrl_dev_config *pcfg)
++{
++	const emac_rgmii_iomux_info_t *pins = &emac_rgmii_iomux_pins;
++	int gpios[ESP_RGMII_SLOT_COUNT];
++	int res;
++
++	BUILD_ASSERT(ESP_RGMII_SLOT_COUNT == ESP_RGMII_RXD3 + 1,
++		     "ESP_RGMII_SLOT_COUNT out of sync with the ESP_RGMII_* slots");
++
++	res = esp32_emac_pinctrl_gpios(pcfg, gpios, ARRAY_SIZE(gpios));
++	if (res != 0) {
++		return res;
++	}
++
++	esp32_emac_iomux_output(esp32_emac_iomux_find(pins->clk_tx, gpios[ESP_RGMII_TX_CLK]),
++				emac_io_idx.mii_tx_clk_i_idx);
++	esp32_emac_iomux_output(esp32_emac_iomux_find(pins->tx_ctl, gpios[ESP_RGMII_TX_CTL]),
++				emac_io_idx.mii_tx_en_o_idx);
++	esp32_emac_iomux_output(esp32_emac_iomux_find(pins->txd0, gpios[ESP_RGMII_TXD0]),
++				emac_io_idx.mii_txd0_o_idx);
++	esp32_emac_iomux_output(esp32_emac_iomux_find(pins->txd1, gpios[ESP_RGMII_TXD1]),
++				emac_io_idx.mii_txd1_o_idx);
++	esp32_emac_iomux_output(esp32_emac_iomux_find(pins->txd2, gpios[ESP_RGMII_TXD2]),
++				emac_io_idx.mii_txd2_o_idx);
++	esp32_emac_iomux_output(esp32_emac_iomux_find(pins->txd3, gpios[ESP_RGMII_TXD3]),
++				emac_io_idx.mii_txd3_o_idx);
++	esp32_emac_iomux_input(esp32_emac_iomux_find(pins->clk_rx, gpios[ESP_RGMII_RX_CLK]),
++			       emac_io_idx.mii_rx_clk_i_idx);
++	esp32_emac_iomux_input(esp32_emac_iomux_find(pins->rx_ctl, gpios[ESP_RGMII_RX_CTL]),
++			       emac_io_idx.mii_rx_dv_i_idx);
++	esp32_emac_iomux_input(esp32_emac_iomux_find(pins->rxd0, gpios[ESP_RGMII_RXD0]),
++			       emac_io_idx.mii_rxd0_i_idx);
++	esp32_emac_iomux_input(esp32_emac_iomux_find(pins->rxd1, gpios[ESP_RGMII_RXD1]),
++			       emac_io_idx.mii_rxd1_i_idx);
++	esp32_emac_iomux_input(esp32_emac_iomux_find(pins->rxd2, gpios[ESP_RGMII_RXD2]),
++			       emac_io_idx.mii_rxd2_i_idx);
++	esp32_emac_iomux_input(esp32_emac_iomux_find(pins->rxd3, gpios[ESP_RGMII_RXD3]),
++			       emac_io_idx.mii_rxd3_i_idx);
++
++	return 0;
++}
++
++static inline uint32_t esp32_emac_rgmii_pll_hz(soc_module_clk_t clk)
++{
++	uint32_t freq = 0;
++
++	esp_clk_tree_src_get_freq_hz(clk, ESP_CLK_TREE_SRC_FREQ_PRECISION_EXACT, &freq);
++
++	return freq;
++}
++
++/* Divide the RGMII PLL down to the TX clock rate of the given link speed:
++ * 125 MHz at 1000 Mbps, 25 MHz at 100 Mbps and 2.5 MHz at 10 Mbps.
++ */
++static inline int esp32_emac_rgmii_set_tx_clock(uint32_t pll_hz, uint32_t out_hz)
++{
++	uint32_t divider = MAX(pll_hz / out_hz, 1U);
++	uint32_t real_hz = pll_hz / divider;
++	uint32_t tolerance = (uint32_t)(((uint64_t)out_hz * ESP32_EMAC_RGMII_CLK_PPM) / 1000000U);
++
++	if (divider > 256U || abs((int32_t)real_hz - (int32_t)out_hz) > (int32_t)tolerance) {
++		return -EINVAL;
+ 	}
++
++	emac_ll_ref_clock_div(NULL, (int)(divider - 1U));
++
++	return 0;
++}
++
++/* PLL frequency on the grid of the given clock that divides down to 125 MHz,
++ * or 0 if there is none.
++ */
++static inline uint32_t esp32_emac_rgmii_pll_target(const emac_clk_info_t *info)
++{
++	if (info->step_hz <= 0) {
++		return ESP32_EMAC_RGMII_CLK_HZ;
++	}
++
++	for (int16_t step = 1; step <= info->max_steps; step++) {
++		uint32_t hz = (uint32_t)info->step_hz * (uint32_t)step;
++
++		if ((hz % ESP32_EMAC_RGMII_CLK_HZ) == 0U) {
++			return hz;
++		}
++	}
++
++	return 0;
++}
++
++/* Clock the RGMII TX path from the first internal PLL listed by the HAL that
++ * can be divided down to 125 MHz, and take the RX clock from the RX_CLK pad.
++ * A PLL already locked at another frequency by a different user is skipped.
++ * The selected PLL is stored in clk.
++ */
++static inline int esp32_emac_rgmii_clock_init(soc_module_clk_t *clk)
++{
++	for (size_t i = 0; i < emac_clk_internal.clk_count; i++) {
++		const emac_clk_info_t *info = emac_clk_internal.clk_src[i];
++		uint32_t expt_hz = esp32_emac_rgmii_pll_target(info);
++		uint32_t real_hz = 0;
++		esp_err_t err;
++
++		if (expt_hz == 0U || esp_clk_tree_enable_src(info->clk_id, true) != ESP_OK) {
++			continue;
++		}
++
++		err = esp_clk_tree_src_set_freq_hz(info->clk_id, expt_hz, &real_hz);
++		if ((err != ESP_OK && err != ESP_ERR_INVALID_STATE) ||
++		    esp32_emac_rgmii_set_tx_clock(real_hz, ESP32_EMAC_RGMII_CLK_HZ) != 0) {
++			esp_clk_tree_enable_src(info->clk_id, false);
++			continue;
++		}
++
++		*clk = info->clk_id;
++		emac_ll_ref_clock_select(NULL, (int)i);
++		emac_ll_ref_clock_enable(NULL, true);
++		emac_ll_clock_enable_rgmii(NULL);
++
++		return 0;
++	}
++
++	return -ENOTSUP;
++}
++
++static inline void esp32_emac_rgmii_clock_deinit(soc_module_clk_t clk)
++{
++	emac_ll_ref_clock_enable(NULL, false);
++	esp_clk_tree_enable_src(clk, false);
++}
++
++static inline int esp32_emac_rgmii_link_speed(soc_module_clk_t clk, enum phy_link_speed speed)
++{
++	uint32_t out_hz;
++
++	if (PHY_LINK_IS_SPEED_1000M(speed)) {
++		out_hz = ESP32_EMAC_RGMII_CLK_HZ;
++	} else if (PHY_LINK_IS_SPEED_100M(speed)) {
++		out_hz = MHZ(25);
++	} else {
++		out_hz = KHZ(2500);
++	}
++
++	return esp32_emac_rgmii_set_tx_clock(esp32_emac_rgmii_pll_hz(clk), out_hz);
+ }
++#endif /* SOC_EMAC_SUPPORT_1000M */
+ 
+ #endif /* ZEPHYR_DRIVERS_ETHERNET_ETH_ESP32_PRIV_H_ */
+diff --git a/drivers/ethernet/mdio/Kconfig.esp32 b/drivers/ethernet/mdio/Kconfig.esp32
+index 83afd85b56f..921b2ed691c 100644
+--- a/drivers/ethernet/mdio/Kconfig.esp32
++++ b/drivers/ethernet/mdio/Kconfig.esp32
+@@ -4,7 +4,7 @@
+ config MDIO_ESP32
+ 	bool "ESP32 MDIO driver"
+ 	default y
+-	depends on SOC_SERIES_ESP32 || SOC_SERIES_ESP32P4
++	depends on SOC_SERIES_ESP32 || SOC_SERIES_ESP32P4 || SOC_SERIES_ESP32S31
+ 	depends on DT_HAS_SNPS_DWMAC_MDIO_ENABLED
+ 	depends on !MDIO_DWMAC
+ 	help
+diff --git a/drivers/ethernet/phy/phy_motorcomm_yt8521.c b/drivers/ethernet/phy/phy_motorcomm_yt8521.c
+index d55d70708c3..5de2262dd6c 100644
+--- a/drivers/ethernet/phy/phy_motorcomm_yt8521.c
++++ b/drivers/ethernet/phy/phy_motorcomm_yt8521.c
+@@ -25,7 +25,8 @@ LOG_MODULE_REGISTER(phy_motorcomm_yt85xx, CONFIG_PHY_LOG_LEVEL);
+ #include "phy_mii.h"
+ 
+ #define PHY_ID_YT8521 (0x0000011A)
+-#define PHY_ID_YT8531 (0x0000E91A)
++#define PHY_ID_YT8531S (0x0000E91A)
++#define PHY_ID_YT8531  (0x0000E91B)
+ 
+ /* PHY Specific Status Register */
+ #define SPEC_STATUS_REG_DUPLEX_MASK (1U << 13)
+@@ -59,6 +60,7 @@ LOG_MODULE_REGISTER(phy_motorcomm_yt85xx, CONFIG_PHY_LOG_LEVEL);
+ #define YT8521_RGMII_CONFIG1_REG  0xA003
+ #define YT8521_RC1R_RX_DELAY_MASK GENMASK(13, 10)
+ #define YT8521_RC1R_TX_DELAY_MASK GENMASK(3, 0)
++#define YT8521_RC1R_FE_TX_DELAY_MASK GENMASK(7, 4)
+ 
+ #define YTPHY_WOL_CONFIG_REG 0xA00A
+ #define YTPHY_WCR_ENABLE     BIT(3)
+@@ -73,6 +75,8 @@ struct mc_ytphy_config {
+ 	const struct device *mdio;
+ 	uint8_t rx_delay_sel;
+ 	uint8_t tx_delay_sel;
++	int16_t tx_delay_sel_fe;
++	bool rxc_delay_en;
+ 	enum phy_link_speed default_speeds;
+ };
+ 
+@@ -201,7 +205,8 @@ static int mc_ytphy_cfg_clock_delay(const struct device *dev)
+ 	uint16_t mask, val = 0;
+ 	int ret;
+ 
+-	ret = mc_ytphy_modify_ext(dev, YT8521_CHIP_CONFIG_REG, YT8521_CCR_RXC_DLY_EN, 0);
++	ret = mc_ytphy_modify_ext(dev, YT8521_CHIP_CONFIG_REG, YT8521_CCR_RXC_DLY_EN,
++				  cfg->rxc_delay_en ? YT8521_CCR_RXC_DLY_EN : 0);
+ 	if (ret) {
+ 		return ret;
+ 	}
+@@ -211,6 +216,11 @@ static int mc_ytphy_cfg_clock_delay(const struct device *dev)
+ 	val |= FIELD_PREP(YT8521_RC1R_RX_DELAY_MASK, cfg->rx_delay_sel);
+ 	val |= FIELD_PREP(YT8521_RC1R_TX_DELAY_MASK, cfg->tx_delay_sel);
+ 
++	if (cfg->tx_delay_sel_fe >= 0) {
++		mask |= YT8521_RC1R_FE_TX_DELAY_MASK;
++		val |= FIELD_PREP(YT8521_RC1R_FE_TX_DELAY_MASK, cfg->tx_delay_sel_fe);
++	}
++
+ 	return mc_ytphy_modify_ext(dev, YT8521_RGMII_CONFIG1_REG, mask, val);
+ }
+ 
+@@ -519,7 +529,7 @@ static int mc_ytphy_get_id(const struct device *dev, uint32_t *phy_id)
+ 			continue;
+ 		}
+ 
+-		if (val == PHY_ID_YT8521 || val == PHY_ID_YT8531) {
++		if (val == PHY_ID_YT8521 || val == PHY_ID_YT8531S || val == PHY_ID_YT8531) {
+ 			found = true;
+ 			break;
+ 		}
+@@ -613,6 +623,8 @@ static DEVICE_API(ethphy, mc_ytphy_driver_api) = {
+ 		.mdio = DEVICE_DT_GET(DT_INST_BUS(n)),                                             \
+ 		.rx_delay_sel = DT_INST_PROP_OR(n, motorcomm_rx_delay_sel, 0),                     \
+ 		.tx_delay_sel = DT_INST_PROP_OR(n, motorcomm_tx_delay_sel, 0),                     \
++		.tx_delay_sel_fe = DT_INST_PROP_OR(n, motorcomm_tx_delay_sel_fe, -1),              \
++		.rxc_delay_en = DT_INST_PROP(n, motorcomm_rxc_delay_en),                           \
+ 		.default_speeds = PHY_INST_GENERATE_DEFAULT_SPEEDS(n),                             \
+ 	};
+ 
+diff --git a/dts/bindings/ethernet/espressif,esp32-eth.yaml b/dts/bindings/ethernet/espressif,esp32-eth.yaml
+index aeb329e0996..24a3f4e1bcd 100644
+--- a/dts/bindings/ethernet/espressif,esp32-eth.yaml
++++ b/dts/bindings/ethernet/espressif,esp32-eth.yaml
+@@ -24,5 +24,6 @@ properties:
+ 
+   pinctrl-0:
+     description: |
+-      RMII pin configuration, using the RMII_* macros from the SoC
+-      pinctrl header to select the GPIO for each signal.
++      RMII or RGMII pin configuration, using the RMII_* or RGMII_* macros
++      from the SoC pinctrl header to select the GPIO for each signal.
++      RGMII is only available on SoCs with a gigabit capable MAC.
+diff --git a/dts/bindings/ethernet/phy/motorcomm,yt8521.yaml b/dts/bindings/ethernet/phy/motorcomm,yt8521.yaml
+index 1e886bcaf85..e4faea138ce 100644
+--- a/dts/bindings/ethernet/phy/motorcomm,yt8521.yaml
++++ b/dts/bindings/ethernet/phy/motorcomm,yt8521.yaml
+@@ -18,6 +18,18 @@ properties:
+     description: |
+       RGMII RX_CLK delay train configuration, about 150ps per step.
+       See RGMII_Config1 (EXT_0xA003) register for details
++  motorcomm,tx-delay-sel-fe:
++    type: int
++    enum: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
++    description: |
++      RGMII TX_CLK delay train configuration at 10 and 100 Mbps, about
++      150ps per step. Left unchanged when not set.
++      See RGMII_Config1 (EXT_0xA003) register for details
++  motorcomm,rxc-delay-en:
++    type: boolean
++    description: |
++      Enable the PHY RX_CLK delay of about 2 ns.
++      See Chip_Config (EXT_0xA001) register for details
+   default-speeds:
+     default: ["10BASE Half-Duplex", "10BASE Full-Duplex", "100BASE Half-Duplex",
+               "100BASE Full-Duplex", "1000BASE Half-Duplex", "1000BASE Full-Duplex"]
+diff --git a/dts/riscv/espressif/esp32s31/esp32s31_common.dtsi b/dts/riscv/espressif/esp32s31/esp32s31_common.dtsi
+index c073962a056..7d5c7ad4ec0 100644
+--- a/dts/riscv/espressif/esp32s31/esp32s31_common.dtsi
++++ b/dts/riscv/espressif/esp32s31/esp32s31_common.dtsi
+@@ -163,6 +163,29 @@
+ 			status = "disabled";
+ 		};
+ 
++		eth: eth@20350000 {
++			compatible = "espressif,esp32-eth", "snps,dwmac";
++			reg = <0x20350000 0x4000>;
++			interrupts = <SBD_INTR_SOURCE IRQ_DEFAULT_PRIORITY 0>;
++			interrupt-parent = <&intc>;
++			clocks = <&clock ESP32_EMAC_MODULE>,
++				 <&clock ESP32_EMAC_PTP_MODULE>;
++			clock-names = "mac", "ptp";
++			snps,perfect-filter-entries = <9>;
++			status = "disabled";
++
++			mdio: mdio {
++				compatible = "snps,dwmac-mdio";
++				#address-cells = <1>;
++				#size-cells = <0>;
++				status = "disabled";
++			};
++
++			ptp_clock: ptp-clock {
++				compatible = "snps,dwmac-ptp-clock";
++			};
++		};
++
+ 		rmt: rmt@20355000 {
+ 			compatible = "espressif,esp32-rmt";
+ 			reg = <0x20355000 0x1000>;
+diff --git a/include/zephyr/dt-bindings/clock/esp32s31_clock.h b/include/zephyr/dt-bindings/clock/esp32s31_clock.h
+index 71336f89f40..6fb01e4d349 100644
+--- a/include/zephyr/dt-bindings/clock/esp32s31_clock.h
++++ b/include/zephyr/dt-bindings/clock/esp32s31_clock.h
+@@ -101,5 +101,6 @@
+ /* LP peripherals */
+ #define ESP32_LP_I2C0_MODULE      134 /**< LP I2C0 module */
+ #define ESP32_LP_UART0_MODULE     135 /**< LP UART0 module */
++#define ESP32_EMAC_PTP_MODULE     136 /**< Ethernet MAC PTP reference clock */
+ 
+ #endif /* ZEPHYR_INCLUDE_DT_BINDINGS_CLOCK_ESP32S31_CLOCK_H_ */
+diff --git a/include/zephyr/dt-bindings/pinctrl/esp-pinctrl-common.h b/include/zephyr/dt-bindings/pinctrl/esp-pinctrl-common.h
+index a9a6abef676..2348cda916d 100644
+--- a/include/zephyr/dt-bindings/pinctrl/esp-pinctrl-common.h
++++ b/include/zephyr/dt-bindings/pinctrl/esp-pinctrl-common.h
+@@ -74,6 +74,36 @@
+ 	(ESP32_RMII_MARKER | (((slot) & ESP32_RMII_SLOT_MASK) << ESP32_RMII_SLOT_SHIFT) |          \
+ 	 (((pin) & ESP32_PIN_NUM_MASK) << ESP32_PIN_NUM_SHIFT))
+ 
++/**
++ * @name Ethernet RGMII signal slots
++ * @{
++ */
++#define ESP_RGMII_TX_CLK     0  /**< RGMII transmit clock */
++#define ESP_RGMII_TX_CTL     1  /**< RGMII transmit control */
++#define ESP_RGMII_TXD0       2  /**< RGMII transmit data 0 */
++#define ESP_RGMII_TXD1       3  /**< RGMII transmit data 1 */
++#define ESP_RGMII_TXD2       4  /**< RGMII transmit data 2 */
++#define ESP_RGMII_TXD3       5  /**< RGMII transmit data 3 */
++#define ESP_RGMII_RX_CLK     6  /**< RGMII receive clock */
++#define ESP_RGMII_RX_CTL     7  /**< RGMII receive control */
++#define ESP_RGMII_RXD0       8  /**< RGMII receive data 0 */
++#define ESP_RGMII_RXD1       9  /**< RGMII receive data 1 */
++#define ESP_RGMII_RXD2       10 /**< RGMII receive data 2 */
++#define ESP_RGMII_RXD3       11 /**< RGMII receive data 3 */
++#define ESP_RGMII_SLOT_COUNT 12 /**< Number of ESP_RGMII_* signal slots above */
++/** @} */
++
++/**
++ * @brief Construct an Ethernet RGMII pinmux value
++ *
++ * RGMII cells share the RMII cell layout. The Ethernet driver interprets
++ * the slot according to the configured PHY connection type.
++ *
++ * @param pin   GPIO pin number
++ * @param slot  RGMII signal slot (ESP_RGMII_*)
++ */
++#define ESP32_RGMII_PINMUX(pin, slot) ESP32_RMII_PINMUX(pin, slot)
++
+ /**
+  * @brief ESP32 pin configuration bit field.
+  *
+diff --git a/include/zephyr/dt-bindings/pinctrl/esp32s31-gpio-sigmap.h b/include/zephyr/dt-bindings/pinctrl/esp32s31-gpio-sigmap.h
+index 4515602c4e1..f48cc98ce8a 100644
+--- a/include/zephyr/dt-bindings/pinctrl/esp32s31-gpio-sigmap.h
++++ b/include/zephyr/dt-bindings/pinctrl/esp32s31-gpio-sigmap.h
+@@ -273,6 +273,11 @@
+ #define ESP_PARLIO_TX_DATA8_OUT  196 /**< PARLIO TX data 8 output */
+ #define ESP_PARLIO_TX_DATA9_OUT  197 /**< PARLIO TX data 9 output */
+ 
++/* EMAC */
++#define ESP_EMAC_MDI_I 107 /**< EMAC MDIO data input */
++#define ESP_EMAC_MDC_O 108 /**< EMAC MDIO clock output */
++#define ESP_EMAC_MDO_O 109 /**< EMAC MDIO data output */
++
+ #define ESP_SIG_GPIO_OUT 256 /**< GPIO output signal */
+ 
+ /** @endcond */
+diff --git a/include/zephyr/dt-bindings/pinctrl/esp32s31-pinctrl.h b/include/zephyr/dt-bindings/pinctrl/esp32s31-pinctrl.h
+index 26c15f2f6ad..cd2abd6757b 100644
+--- a/include/zephyr/dt-bindings/pinctrl/esp32s31-pinctrl.h
++++ b/include/zephyr/dt-bindings/pinctrl/esp32s31-pinctrl.h
+@@ -8831,6 +8831,158 @@
+ #define PCNT3_CH1SIG_GPIO61 ESP32_PINMUX(61, ESP_PCNT0_SIG_CH1_IN3, ESP_NOSIG)
+ /** @} */
+ 
++/**
++ * @name RGMII_RX_CLK
++ * @{
++ */
++#define RGMII_RX_CLK_GPIO14 ESP32_RGMII_PINMUX(14, ESP_RGMII_RX_CLK)
++#define RGMII_RX_CLK_GPIO42 ESP32_RGMII_PINMUX(42, ESP_RGMII_RX_CLK)
++/** @} */
++
++/**
++ * @name RGMII_RX_CTL
++ * @{
++ */
++#define RGMII_RX_CTL_GPIO15 ESP32_RGMII_PINMUX(15, ESP_RGMII_RX_CTL)
++#define RGMII_RX_CTL_GPIO36 ESP32_RGMII_PINMUX(36, ESP_RGMII_RX_CTL)
++/** @} */
++
++/**
++ * @name RGMII_RXD0
++ * @{
++ */
++#define RGMII_RXD0_GPIO19 ESP32_RGMII_PINMUX(19, ESP_RGMII_RXD0)
++#define RGMII_RXD0_GPIO41 ESP32_RGMII_PINMUX(41, ESP_RGMII_RXD0)
++/** @} */
++
++/**
++ * @name RGMII_RXD1
++ * @{
++ */
++#define RGMII_RXD1_GPIO18 ESP32_RGMII_PINMUX(18, ESP_RGMII_RXD1)
++#define RGMII_RXD1_GPIO40 ESP32_RGMII_PINMUX(40, ESP_RGMII_RXD1)
++/** @} */
++
++/**
++ * @name RGMII_RXD2
++ * @{
++ */
++#define RGMII_RXD2_GPIO17 ESP32_RGMII_PINMUX(17, ESP_RGMII_RXD2)
++#define RGMII_RXD2_GPIO39 ESP32_RGMII_PINMUX(39, ESP_RGMII_RXD2)
++/** @} */
++
++/**
++ * @name RGMII_RXD3
++ * @{
++ */
++#define RGMII_RXD3_GPIO16 ESP32_RGMII_PINMUX(16, ESP_RGMII_RXD3)
++#define RGMII_RXD3_GPIO38 ESP32_RGMII_PINMUX(38, ESP_RGMII_RXD3)
++/** @} */
++
++/**
++ * @name RGMII_TX_CLK
++ * @{
++ */
++#define RGMII_TX_CLK_GPIO13 ESP32_RGMII_PINMUX(13, ESP_RGMII_TX_CLK)
++#define RGMII_TX_CLK_GPIO43 ESP32_RGMII_PINMUX(43, ESP_RGMII_TX_CLK)
++/** @} */
++
++/**
++ * @name RGMII_TX_CTL
++ * @{
++ */
++#define RGMII_TX_CTL_GPIO12 ESP32_RGMII_PINMUX(12, ESP_RGMII_TX_CTL)
++#define RGMII_TX_CTL_GPIO37 ESP32_RGMII_PINMUX(37, ESP_RGMII_TX_CTL)
++/** @} */
++
++/**
++ * @name RGMII_TXD0
++ * @{
++ */
++#define RGMII_TXD0_GPIO8  ESP32_RGMII_PINMUX(8, ESP_RGMII_TXD0)
++#define RGMII_TXD0_GPIO44 ESP32_RGMII_PINMUX(44, ESP_RGMII_TXD0)
++/** @} */
++
++/**
++ * @name RGMII_TXD1
++ * @{
++ */
++#define RGMII_TXD1_GPIO9  ESP32_RGMII_PINMUX(9, ESP_RGMII_TXD1)
++#define RGMII_TXD1_GPIO45 ESP32_RGMII_PINMUX(45, ESP_RGMII_TXD1)
++/** @} */
++
++/**
++ * @name RGMII_TXD2
++ * @{
++ */
++#define RGMII_TXD2_GPIO10 ESP32_RGMII_PINMUX(10, ESP_RGMII_TXD2)
++#define RGMII_TXD2_GPIO46 ESP32_RGMII_PINMUX(46, ESP_RGMII_TXD2)
++/** @} */
++
++/**
++ * @name RGMII_TXD3
++ * @{
++ */
++#define RGMII_TXD3_GPIO11 ESP32_RGMII_PINMUX(11, ESP_RGMII_TXD3)
++#define RGMII_TXD3_GPIO47 ESP32_RGMII_PINMUX(47, ESP_RGMII_TXD3)
++/** @} */
++
++/**
++ * @name RMII_CLK
++ * @{
++ */
++#define RMII_CLK_GPIO13 ESP32_RMII_PINMUX(13, ESP_RMII_CLK)
++#define RMII_CLK_GPIO43 ESP32_RMII_PINMUX(43, ESP_RMII_CLK)
++/** @} */
++
++/**
++ * @name RMII_CRS_DV
++ * @{
++ */
++#define RMII_CRS_DV_GPIO15 ESP32_RMII_PINMUX(15, ESP_RMII_CRS_DV)
++#define RMII_CRS_DV_GPIO36 ESP32_RMII_PINMUX(36, ESP_RMII_CRS_DV)
++/** @} */
++
++/**
++ * @name RMII_RXD0
++ * @{
++ */
++#define RMII_RXD0_GPIO19 ESP32_RMII_PINMUX(19, ESP_RMII_RXD0)
++#define RMII_RXD0_GPIO41 ESP32_RMII_PINMUX(41, ESP_RMII_RXD0)
++/** @} */
++
++/**
++ * @name RMII_RXD1
++ * @{
++ */
++#define RMII_RXD1_GPIO18 ESP32_RMII_PINMUX(18, ESP_RMII_RXD1)
++#define RMII_RXD1_GPIO40 ESP32_RMII_PINMUX(40, ESP_RMII_RXD1)
++/** @} */
++
++/**
++ * @name RMII_TX_EN
++ * @{
++ */
++#define RMII_TX_EN_GPIO12 ESP32_RMII_PINMUX(12, ESP_RMII_TX_EN)
++#define RMII_TX_EN_GPIO37 ESP32_RMII_PINMUX(37, ESP_RMII_TX_EN)
++/** @} */
++
++/**
++ * @name RMII_TXD0
++ * @{
++ */
++#define RMII_TXD0_GPIO8  ESP32_RMII_PINMUX(8, ESP_RMII_TXD0)
++#define RMII_TXD0_GPIO44 ESP32_RMII_PINMUX(44, ESP_RMII_TXD0)
++/** @} */
++
++/**
++ * @name RMII_TXD1
++ * @{
++ */
++#define RMII_TXD1_GPIO9  ESP32_RMII_PINMUX(9, ESP_RMII_TXD1)
++#define RMII_TXD1_GPIO45 ESP32_RMII_PINMUX(45, ESP_RMII_TXD1)
++/** @} */
++
+ /**
+  * @name RMT_IN0
+  * @{
+@@ -9359,6 +9511,138 @@
+ #define RMT_OUT3_GPIO61 ESP32_PINMUX(61, ESP_NOSIG, ESP_RMT_SIG_OUT3)
+ /** @} */
+ 
++/**
++ * @name SMI_MDC
++ * @{
++ */
++#define SMI_MDC_GPIO0  ESP32_PINMUX(0, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO1  ESP32_PINMUX(1, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO2  ESP32_PINMUX(2, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO3  ESP32_PINMUX(3, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO4  ESP32_PINMUX(4, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO5  ESP32_PINMUX(5, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO6  ESP32_PINMUX(6, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO7  ESP32_PINMUX(7, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO8  ESP32_PINMUX(8, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO9  ESP32_PINMUX(9, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO10 ESP32_PINMUX(10, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO11 ESP32_PINMUX(11, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO12 ESP32_PINMUX(12, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO13 ESP32_PINMUX(13, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO14 ESP32_PINMUX(14, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO15 ESP32_PINMUX(15, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO16 ESP32_PINMUX(16, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO17 ESP32_PINMUX(17, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO18 ESP32_PINMUX(18, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO19 ESP32_PINMUX(19, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO20 ESP32_PINMUX(20, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO21 ESP32_PINMUX(21, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO22 ESP32_PINMUX(22, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO23 ESP32_PINMUX(23, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO24 ESP32_PINMUX(24, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO25 ESP32_PINMUX(25, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO26 ESP32_PINMUX(26, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO27 ESP32_PINMUX(27, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO28 ESP32_PINMUX(28, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO30 ESP32_PINMUX(30, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO31 ESP32_PINMUX(31, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO32 ESP32_PINMUX(32, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO33 ESP32_PINMUX(33, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO34 ESP32_PINMUX(34, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO35 ESP32_PINMUX(35, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO36 ESP32_PINMUX(36, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO37 ESP32_PINMUX(37, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO38 ESP32_PINMUX(38, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO39 ESP32_PINMUX(39, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO40 ESP32_PINMUX(40, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO42 ESP32_PINMUX(42, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO43 ESP32_PINMUX(43, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO44 ESP32_PINMUX(44, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO45 ESP32_PINMUX(45, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO46 ESP32_PINMUX(46, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO47 ESP32_PINMUX(47, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO48 ESP32_PINMUX(48, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO49 ESP32_PINMUX(49, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO50 ESP32_PINMUX(50, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO51 ESP32_PINMUX(51, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO52 ESP32_PINMUX(52, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO53 ESP32_PINMUX(53, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO54 ESP32_PINMUX(54, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO55 ESP32_PINMUX(55, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO56 ESP32_PINMUX(56, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO57 ESP32_PINMUX(57, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO58 ESP32_PINMUX(58, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO59 ESP32_PINMUX(59, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO60 ESP32_PINMUX(60, ESP_NOSIG, ESP_EMAC_MDC_O)
++#define SMI_MDC_GPIO61 ESP32_PINMUX(61, ESP_NOSIG, ESP_EMAC_MDC_O)
++/** @} */
++
++/**
++ * @name SMI_MDIO
++ * @{
++ */
++#define SMI_MDIO_GPIO0  ESP32_PINMUX(0, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO1  ESP32_PINMUX(1, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO2  ESP32_PINMUX(2, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO3  ESP32_PINMUX(3, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO4  ESP32_PINMUX(4, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO5  ESP32_PINMUX(5, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO6  ESP32_PINMUX(6, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO7  ESP32_PINMUX(7, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO8  ESP32_PINMUX(8, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO9  ESP32_PINMUX(9, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO10 ESP32_PINMUX(10, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO11 ESP32_PINMUX(11, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO12 ESP32_PINMUX(12, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO13 ESP32_PINMUX(13, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO14 ESP32_PINMUX(14, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO15 ESP32_PINMUX(15, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO16 ESP32_PINMUX(16, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO17 ESP32_PINMUX(17, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO18 ESP32_PINMUX(18, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO19 ESP32_PINMUX(19, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO20 ESP32_PINMUX(20, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO21 ESP32_PINMUX(21, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO22 ESP32_PINMUX(22, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO23 ESP32_PINMUX(23, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO24 ESP32_PINMUX(24, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO25 ESP32_PINMUX(25, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO26 ESP32_PINMUX(26, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO27 ESP32_PINMUX(27, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO28 ESP32_PINMUX(28, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO30 ESP32_PINMUX(30, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO31 ESP32_PINMUX(31, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO32 ESP32_PINMUX(32, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO33 ESP32_PINMUX(33, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO34 ESP32_PINMUX(34, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO35 ESP32_PINMUX(35, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO36 ESP32_PINMUX(36, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO37 ESP32_PINMUX(37, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO38 ESP32_PINMUX(38, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO39 ESP32_PINMUX(39, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO40 ESP32_PINMUX(40, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO42 ESP32_PINMUX(42, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO43 ESP32_PINMUX(43, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO44 ESP32_PINMUX(44, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO45 ESP32_PINMUX(45, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO46 ESP32_PINMUX(46, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO47 ESP32_PINMUX(47, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO48 ESP32_PINMUX(48, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO49 ESP32_PINMUX(49, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO50 ESP32_PINMUX(50, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO51 ESP32_PINMUX(51, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO52 ESP32_PINMUX(52, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO53 ESP32_PINMUX(53, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO54 ESP32_PINMUX(54, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO55 ESP32_PINMUX(55, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO56 ESP32_PINMUX(56, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO57 ESP32_PINMUX(57, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO58 ESP32_PINMUX(58, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO59 ESP32_PINMUX(59, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO60 ESP32_PINMUX(60, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++#define SMI_MDIO_GPIO61 ESP32_PINMUX(61, ESP_EMAC_MDI_I, ESP_EMAC_MDO_O)
++/** @} */
++
+ /**
+  * @name SPIM2_CSEL
+  * @{
+diff --git a/soc/espressif/esp32s31/Kconfig b/soc/espressif/esp32s31/Kconfig
+index 4ef38381008..10d8a402091 100644
+--- a/soc/espressif/esp32s31/Kconfig
++++ b/soc/espressif/esp32s31/Kconfig
+@@ -17,6 +17,14 @@ if SOC_SERIES_ESP32S31
+ 
+ rsource "Kconfig.caps"
+ 
++config SOC_ESP32S31_EMAC
++	bool
++	default y if ETH_ESP32
++	default y if MDIO_ESP32
++	help
++	  Hidden option to build the ESP32-S31 Ethernet MAC HAL. Both the
++	  Ethernet and the MDIO drivers depend on it.
++
+ config SOC_ESP32S31_REV_MIN_FULL
+ 	int
+ 	default 0 if SOC_ESP32S31_REV_0_0

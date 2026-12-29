@@ -1,0 +1,86 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+#include <zephyr/dt-bindings/pinctrl/esp32s31-pinctrl.h>
+#include <zephyr/dt-bindings/gpio/gpio.h>
+/ {
+	chosen {
+		zephyr,display = &panel;
+		zephyr,touch = &ft6336;
+	};
+};
+
+/* LCD_DC on H1 pin 9 (GPIO35) and CTP_RST on H1 pin 11 (GPIO38), the H1 UART
+ * pins, so GPIO44/42 (H1 pins 20/14) stay free for the robot's I2S BCK/WS:
+ * one wiring for the face alone and for face + audio (dmis31-display-talk).
+ */
+&uart2 { status = "disabled"; };
+
+/* SPI2 sends the panel data by DMA. On the S31 its DMA requests go to the AXI
+ * GDMA (HAL gdma_channel.h: SOC_GDMA_TRIG_PERIPH_SPI2_BUS = AXI), not to &dma.
+ */
+&dma_axi {
+	status = "okay";
+};
+
+&spi2 {
+	dma-enabled;
+	dmas = <&dma_axi 0>, <&dma_axi 1>;
+	dma-names = "rx", "tx";
+};
+
+&{/mipi_dbi} {
+	/delete-node/ st7735r@0;
+	dc-gpios = <&gpio1 3 GPIO_ACTIVE_HIGH>;	/* GPIO35, H1 pin 9 */
+	panel: display@0 {
+		compatible = "sitronix,st7796s";
+		reg = <0>;
+		mipi-max-frequency = <16000000>; /* 4, 10 and 16 MHz ran on the board */
+		mipi-mode = "MIPI_DBI_MODE_SPI_4WIRE";
+		width = <480>;
+		height = <320>;
+		/* LCDWiki MSP4031 init sequence, as used by the working Arduino sketch. */
+		frmctl1 = [80 10];
+		pwr3 = <0xa7>;
+		doca = [40 8a 00 00 29 19 a5 33];
+		pgc = [f0 09 13 12 12 2b 3c 44 4b 1b 18 17 1d 21];
+		ngc = [f0 09 13 0c 0d 27 3b 44 4d 0b 17 17 1d 21];
+		madctl = <0x28>;
+		rgb-is-inverted;
+	};
+};
+
+&i2c0 {
+	ft6336: touchscreen@38 {
+		compatible = "focaltech,ft5336";
+		reg = <0x38>;
+		reset-gpios = <&gpio1 6 GPIO_ACTIVE_LOW>; /* GPIO38, H1 pin 11 */
+		/* ft5336 reports column (raw Y) before row (raw X). */
+		screen-width = <480>;
+		screen-height = <319>; /* Zephyr subtracts the raw value from this limit. */
+		inverted-y;
+	};
+};
+
+/* The panel is never read: SPI2 without MISO frees GPIO37 (H1 pin 15) for
+ * the EN pin of the audio module's NS4150B amplifier (2026-12-24). EN on
+ * +3V3 kept the amplifier on while the codec lost its clock at RESET: a
+ * "tick". hw.c turns it on after the codec, off before a reboot.
+ */
+&pinctrl {
+	spim2_lcd: spim2_lcd {
+		group1 {
+			pinmux = <SPIM2_MOSI_GPIO36>,
+				 <SPIM2_SCLK_GPIO40>;
+		};
+	};
+};
+
+&spi2 {
+	pinctrl-0 = <&spim2_lcd>;
+	pinctrl-names = "default";
+};
+
+/ {
+	zephyr,user {
+		spk-en-gpios = <&gpio1 5 GPIO_ACTIVE_HIGH>;	/* GPIO37, H1 pin 15 */
+	};
+};

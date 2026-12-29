@@ -1,0 +1,21 @@
+{
+  "timing": {"sample_ms": 500, "report_ms": 5000, "ip_timeout_ms": 30000},
+  "display": {"gutter": 24, "brightness_pct": 50, "header_y": 18, "row_y": 69, "row_step": 41, "footer_y": 280},
+  "colors": {
+    "background": "#091423", "title": "#FFFFFF", "accent": "#74E3EE",
+    "text": "#C9D7E7", "note": "#91AAC6", "ok": "#65E4B6", "wait": "#FFD37E", "error": "#FF998D"
+  },
+  "labels": {
+    "title": "S31   /   Diagnostics", "scope": "Local checks only",
+    "profile": "Device profile", "clock": "Clock (UTC)", "ca": "CA certificate",
+    "carrier": "Ethernet", "address": "IPv4", "static": "Static IPv4", "dhcp": "DHCP"
+  },
+  "states": {
+    "UNCHECKED": "SKIPPED", "OK": "OK", "ABSENT": "UNAVAILABLE", "READ_ERROR": "READ ERROR",
+    "BAD_FORMAT": "BAD FORMAT", "BAD_CRC": "BAD CRC", "NO_TIME": "CLOCK LOST",
+    "NEED_TIME": "CHECK CLOCK", "NOT_CA": "NOT A CA", "NOT_YET_VALID": "NOT YET VALID",
+    "EXPIRED": "EXPIRED", "NO_LINK": "NO LINK", "BAD_ADDRESS": "BAD ADDRESS",
+    "ACD_FAILED": "PROBE FAILED", "CONFLICT": "CONFLICT", "PROBING": "PROBING",
+    "WAIT_DHCP": "WAIT DHCP", "TIMEOUT_IP": "TIMEOUT", "CHECK_CRYPTO": "PARSER INIT"
+  }
+}

@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: Apache-2.0
+# Local onboarding prompts. Session captions are provided by the selected voice profile.
+menu "Offline robot prompts"
+config DMIS31_TEACH_PROMPT
+    string "Ask the user for the next wake example"
+    default "Gọi Mây ơi"
+config DMIS31_TEACH_RETRY
+    string "Ask for another sample"
+    default "Gọi lại Mây ơi"
+config DMIS31_TEACH_DONE
+    string "Wake setup finished"
+    default "Đã học xong"
+config DMIS31_TEACH_INCOMPLETE
+    string "Not enough samples"
+    default "Chưa đủ mẫu"
+config DMIS31_DEMO_CAPTION
+    string "Caption corresponding to the bundled demo recording"
+    default "Xin chào, mình là Mây!"
+endmenu

@@ -1,0 +1,72 @@
+/*
+ * Robot audio and battery parts (plan 2.3, 2.7, pin table 7.2): use together
+ * with lcd43.overlay, because I2S BCLK takes IO44, the DC pin of the board's
+ * ST7735S (lcd43.overlay turns that panel off).
+ *
+ *   I2S0  BCLK IO44 -> BCK, WS IO42 -> WS, data out IO34 -> DO,
+ *         data in IO33 <- DI of the ES8311 + NS4150B module. Its labels are
+ *         seen from the host: DI is the codec's output (measured, hw wires)
+ *         (IO33/34 are the USB-JTAG pins; the console stays on UART0).
+ *         MCLK is not driven, H1 has no pin left: see i2s_setup() in hw.c
+ *   I2C0  ES8311 at 0x18 (0x19 if the module pulls CE high), MAX17048 fuel
+ *         gauge at 0x36, next to the board's PCF8563 (0x51)
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+#include <zephyr/dt-bindings/pinctrl/esp32s31-pinctrl.h>
+
+&pinctrl {
+	i2s0_robot: i2s0_robot {
+		group1 {
+			pinmux = <I2S0_O_BCK_GPIO44>,
+				 <I2S0_O_WS_GPIO42>,
+				 <I2S0_O_SD_GPIO34>;
+			output-enable;
+		};
+		group2 {
+			pinmux = <I2S0_I_SD_GPIO33>;
+			input-enable;
+		};
+	};
+};
+
+&i2s0 {
+	pinctrl-0 = <&i2s0_robot>;
+	pinctrl-names = "default";
+	status = "okay";
+};
+
+&dma {
+	status = "okay";
+};
+
+&i2c0 {
+	es8311: es8311@18 {
+		compatible = "everest,es8311";
+		reg = <0x18>;
+		/* the driver adds 24 dB digital; 18 dB left speech at about
+		 * -38 dBFS peak (R-A04). "hw mic <dB>" changes it until reset
+		 */
+		everest,mic-pga-gain-db = <30>;
+	};
+
+	fuel_gauge: max17048@36 {
+		compatible = "maxim,max17048";
+		reg = <0x36>;
+	};
+};
+
+/ {
+	zephyr,user {
+		/delete-property/ io-channels;	/* IO42 is I2S WS now */
+	};
+};
+
+/* The original app.overlay also replaces the A/B partition table with the
+ * local model. Only the button belongs in the device runtime. */
+#include <zephyr/dt-bindings/gpio/gpio.h>
+/ {
+    zephyr,user {
+        talk-gpios = <&gpio1 28 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>;
+    };
+};

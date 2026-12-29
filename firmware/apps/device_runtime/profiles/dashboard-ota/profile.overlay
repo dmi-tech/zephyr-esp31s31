@@ -1,0 +1,8 @@
+/ {
+	chosen {
+		/* Keep native USB Serial/JTAG dedicated to MCUmgr. The UART console
+		 * has its own interrupt callback and must not claim the same device.
+		 */
+		zephyr,console = &uart0;
+	};
+};

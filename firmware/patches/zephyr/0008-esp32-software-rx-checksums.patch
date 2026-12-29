@@ -1,0 +1,23 @@
+DMIS31: optionally let Zephyr verify RX checksums after DMA.
+
+--- a/drivers/ethernet/eth_esp32.c
++++ b/drivers/ethernet/eth_esp32.c
+@@ -798,6 +798,18 @@
+ 	emac_ll_pass_all_multicast_enable(dev_data->hal.mac_regs, true);
+ 	emac_hal_init_dma_default(&dev_data->hal, &dma_config);
+ 
++#if defined(CONFIG_DMIS31_RX_SW_CHECKSUM)
++	/* Keep Ethernet FCS and descriptor error rejection intact. Validate
++	 * IP and transport checksums in the stack instead of pre-DMA.
++	 */
++	BUILD_ASSERT(IS_ENABLED(CONFIG_NET_TCP_CHECKSUM) &&
++		     IS_ENABLED(CONFIG_NET_UDP_CHECKSUM) &&
++		     !IS_ENABLED(CONFIG_NET_UDP_MISSING_CHECKSUM) &&
++		     !IS_ENABLED(CONFIG_NET_CHECKSUM_OFFLOAD));
++	emac_ll_checksum_offload_mode(dev_data->hal.mac_regs, ETH_CHECKSUM_SW);
++	emac_ll_drop_tcp_err_frame_enable(dev_data->hal.dma_regs, false);
++#endif
++
+ 	/*
+ 	 * Enable the TX-finish interrupt (for TX descriptor recycling) and
+ 	 * the RX buffer-unavailable interrupt (raised when the DMA suspends

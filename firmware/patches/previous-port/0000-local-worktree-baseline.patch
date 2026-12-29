@@ -1,0 +1,835 @@
+diff --git a/drivers/display/Kconfig.waveshare_dsi2dpi b/drivers/display/Kconfig.waveshare_dsi2dpi
+index 465e0d7545d153f6378f0b9ba87fc4e86c0b2c3e..42c3e0637fb4d293c877aa5c414c1d6171122eed 100644
+--- a/drivers/display/Kconfig.waveshare_dsi2dpi
++++ b/drivers/display/Kconfig.waveshare_dsi2dpi
+@@ -10,3 +10,12 @@ config WAVESHARE_DSI2DPI
+ 	depends on DT_HAS_WAVESHARE_DSI2DPI_ENABLED
+ 	help
+ 	  Enable driver for Waveshare DSI-to-DPI display bridge.
++
++config WAVESHARE_DSI2DPI_INIT_BRIGHTNESS
++	int "Waveshare initial backlight brightness"
++	depends on WAVESHARE_DSI2DPI
++	range 0 255
++	default 255
++	help
++	  Backlight level at initialization, from off (0) to full brightness (255).
++	  Board profiles can choose a level appropriate to their power budget.
+diff --git a/drivers/display/display_mcux_lcdifv3.c b/drivers/display/display_mcux_lcdifv3.c
+index 9d589c3c42aa981c1158d8eac060d3575b2cd518..801271506fa2b49da93851158d0c886d4ac45e7e 100644
+--- a/drivers/display/display_mcux_lcdifv3.c
++++ b/drivers/display/display_mcux_lcdifv3.c
+@@ -341,7 +341,18 @@ static int mcux_lcdifv3_init(const struct device *dev)
+ 	lcdifv3_buffer_config_t buffer_config = data->buffer_config;
+ 	lcdifv3_display_config_t display_config = config->display_config;
+ 
++	/* The MCUX SDK Init helper discovers the controller instance by comparing
++	 * the supplied pointer with the SoC's physical base-address table. Under
++	 * Zephyr MMU the driver correctly supplies its mapped virtual address, so
++	 * that comparison asserts even though the device is valid. The Zephyr
++	 * clock-control calls above already own and enable all three LCDIF clocks;
++	 * only the register reset/release portion is still required here.
++	 */
++#if defined(CONFIG_MMU)
++	LCDIFV3_Reset(base);
++#else
+ 	LCDIFV3_Init(base);
++#endif
+ 
+ 	LCDIFV3_SetDisplayConfig(base, &display_config);
+ 	LCDIFV3_EnableDisplay(base, true);
+diff --git a/drivers/display/display_waveshare_dsi2dpi.c b/drivers/display/display_waveshare_dsi2dpi.c
+index e65ff5b89eddb57cd9e4ed88e762cc5735ec4851..5c8b1eed2dc9f1451aa50a418986a9233760cbad 100644
+--- a/drivers/display/display_waveshare_dsi2dpi.c
++++ b/drivers/display/display_waveshare_dsi2dpi.c
+@@ -98,7 +98,7 @@ static int waveshare_dsi2dpi_init(const struct device *dev)
+ 	config->write_bus(dev, 0xc2, 0x01);
+ 	config->write_bus(dev, 0xac, 0x01);
+ 
+-	waveshare_dsi2dpi_bl_update_status(dev, 0xff);
++	waveshare_dsi2dpi_bl_update_status(dev, CONFIG_WAVESHARE_DSI2DPI_INIT_BRIGHTNESS);
+ 	waveshare_dsi2dpi_enable(dev, true);
+ 
+ 	/* Attach to MIPI DSI host */
+diff --git a/drivers/ethernet/dwc_mac/Kconfig b/drivers/ethernet/dwc_mac/Kconfig
+index 3d284621d5e79e3d68890676b48f5637d481e81b..43f26509fe892f6e71132cf47ff658acdca3b8bb 100644
+--- a/drivers/ethernet/dwc_mac/Kconfig
++++ b/drivers/ethernet/dwc_mac/Kconfig
+@@ -71,6 +71,15 @@ config ETH_DWMAC_MMU
+ 	  This enables the Synopsys DesignWare MAC driver on MMU based
+ 	  platforms.
+ 
++config ETH_DWMAC_INIT_PRIORITY
++	int "Synopsys DesignWare MAC init priority"
++	default ETH_INIT_PRIORITY
++	depends on ETH_DWMAC_MMU
++	help
++	  Initialization priority for the MMU DesignWare MAC device. Platforms
++	  containing another Ethernet controller with the opposite MAC/MDIO
++	  dependency order can set this independently from ETH_INIT_PRIORITY.
++
+ config ETH_DWC_ETHER_1000_CORE_EDFE
+ 	bool
+ 	depends on ETH_DWC_ETHER_1000_CORE
+diff --git a/drivers/ethernet/dwc_mac/eth_dwc_ether_qos_core.c b/drivers/ethernet/dwc_mac/eth_dwc_ether_qos_core.c
+index 887c9fbd16cf55d3a1d335940e079c0abc727e0d..81be5f79e96c215611c17af3d617199d46050cab 100644
+--- a/drivers/ethernet/dwc_mac/eth_dwc_ether_qos_core.c
++++ b/drivers/ethernet/dwc_mac/eth_dwc_ether_qos_core.c
+@@ -21,6 +21,11 @@ LOG_MODULE_REGISTER(LOG_MODULE_NAME);
+ #include <ethernet/eth_stats.h>
+ 
+ #include "eth_dwmac_priv.h"
++
++__weak void otafleet_dwmac_probe_trace(uint32_t stage)
++{
++	ARG_UNUSED(stage);
++}
+ #include "../eth.h"
+ 
+ 
+@@ -651,12 +656,15 @@ int dwmac_probe(const struct device *dev)
+ 	uint32_t reg_val;
+ 	k_timepoint_t timeout;
+ 
++	otafleet_dwmac_probe_trace(0x3501U);
+ 	DEVICE_MMIO_MAP(dev, K_MEM_CACHE_NONE);
++	otafleet_dwmac_probe_trace(0x3502U);
+ 
+ 	ret = dwmac_bus_init(dev);
+ 	if (ret != 0) {
+ 		return ret;
+ 	}
++	otafleet_dwmac_probe_trace(0x3503U);
+ 
+ 	reg_val = DWMAC_REG_READ(MAC_VERSION);
+ 	LOG_INF("HW version %u.%u0", (reg_val >> 4) & 0xf, reg_val & 0xf);
+@@ -665,6 +673,7 @@ int dwmac_probe(const struct device *dev)
+ 
+ 	/* resets all of the MAC internal registers and logic */
+ 	DWMAC_REG_WRITE(DMA_MODE, DMA_MODE_SWR);
++	otafleet_dwmac_probe_trace(0x3504U);
+ 	timeout = sys_timepoint_calc(K_MSEC(100));
+ 	while (DWMAC_REG_READ(DMA_MODE) & DMA_MODE_SWR) {
+ 		if (sys_timepoint_expired(timeout)) {
+@@ -672,12 +681,14 @@ int dwmac_probe(const struct device *dev)
+ 			return -EIO;
+ 		}
+ 	}
++	otafleet_dwmac_probe_trace(0x3505U);
+ 
+ 	/* get configured hardware features */
+ 	p->feature0 = DWMAC_REG_READ(MAC_HW_FEATURE0);
+ 	p->feature1 = DWMAC_REG_READ(MAC_HW_FEATURE1);
+ 	p->feature2 = DWMAC_REG_READ(MAC_HW_FEATURE2);
+ 	p->feature3 = DWMAC_REG_READ(MAC_HW_FEATURE3);
++	otafleet_dwmac_probe_trace(0x3506U);
+ 	LOG_DBG("hw_feature: 0x%08x 0x%08x 0x%08x 0x%08x",
+ 		p->feature0, p->feature1, p->feature2, p->feature3);
+ 
+@@ -685,6 +696,7 @@ int dwmac_probe(const struct device *dev)
+ 	if (ret != 0) {
+ 		return ret;
+ 	}
++	otafleet_dwmac_probe_trace(0x3507U);
+ 
+ 	memset(p->tx_descs, 0, NB_TX_DESCS * sizeof(struct dwmac_dma_desc));
+ 	memset(p->rx_descs, 0, NB_RX_DESCS * sizeof(struct dwmac_dma_desc));
+@@ -700,6 +712,7 @@ int dwmac_probe(const struct device *dev)
+ 	DWMAC_REG_WRITE(DMA_CHn_RXDESC_LIST_ADDR(0), RXDESC_PHYS_L(0));
+ 	DWMAC_REG_WRITE(DMA_CHn_TXDESC_RING_LENGTH(0), NB_TX_DESCS - 1);
+ 	DWMAC_REG_WRITE(DMA_CHn_RXDESC_RING_LENGTH(0), NB_RX_DESCS - 1);
++	otafleet_dwmac_probe_trace(0x3508U);
+ 
+ 	return 0;
+ }
+diff --git a/drivers/ethernet/dwc_mac/eth_dwmac_mmu.c b/drivers/ethernet/dwc_mac/eth_dwmac_mmu.c
+index 71cf4b986ddf3eceac54fcdb23a0221032a1b00a..eb49947344866c7fa716e07f0bbda72da3cfbf77 100644
+--- a/drivers/ethernet/dwc_mac/eth_dwmac_mmu.c
++++ b/drivers/ethernet/dwc_mac/eth_dwmac_mmu.c
+@@ -18,11 +18,14 @@ LOG_MODULE_REGISTER(LOG_MODULE_NAME);
+ #include <zephyr/kernel/mm.h>
+ #include <zephyr/kernel.h>
+ #include <zephyr/cache.h>
++#include <zephyr/linker/section_tags.h>
+ #include <zephyr/net/ethernet.h>
+ #include <zephyr/irq.h>
+ 
+ #include "eth_dwmac_priv.h"
+ 
++extern void otafleet_dwmac_probe_trace(uint32_t stage);
++
+ /*
+  * Don't impose any restriction based on data bus width as it is unknown.
+  * Usually, cache line size will be a multiple of the data bus width, so
+@@ -35,7 +38,7 @@ int dwmac_bus_init(const struct device *dev __unused)
+ 	return 0;
+ }
+ 
+-static struct dwmac_dma_desc __aligned(CONFIG_DCACHE_LINE_SIZE)
++static struct dwmac_dma_desc __nocache __aligned(CONFIG_DCACHE_LINE_SIZE)
+ 			dwmac_tx_rx_descriptors[NB_TX_DESCS + NB_RX_DESCS];
+ 
+ static struct net_eth_mac_config mac_cfg = NET_ETH_MAC_DT_INST_CONFIG_INIT(0);
+@@ -44,26 +47,24 @@ int dwmac_platform_init(const struct device *dev)
+ {
+ 	struct dwmac_priv *p = dev->data;
+ 	int ret;
+-	uint8_t *desc_uncached_addr;
+ 	uintptr_t desc_phys_addr;
+ 
+-	/* make sure no valid cache lines map to the descriptor area */
+-	sys_cache_data_invd_range(dwmac_tx_rx_descriptors,
+-				  sizeof(dwmac_tx_rx_descriptors));
++	otafleet_dwmac_probe_trace(0x3510U);
++	/* The linker-owned nocache region is already mapped with the correct
++	 * attributes.  A second runtime k_mem_map_phys_bare() alias can exhaust or
++	 * collide with the small A55 kernel VM window and is unnecessary here.
++	 */
++	otafleet_dwmac_probe_trace(0x3511U);
+ 
+ 	desc_phys_addr = k_mem_phys_addr(dwmac_tx_rx_descriptors);
++	otafleet_dwmac_probe_trace(0x3512U);
+ 
+-	/* remap descriptor rings uncached */
+-	k_mem_map_phys_bare(&desc_uncached_addr, desc_phys_addr,
+-			    sizeof(dwmac_tx_rx_descriptors),
+-			    K_MEM_PERM_RW | K_MEM_CACHE_NONE);
+-
+-	LOG_DBG("desc virt %p uncached %p phys 0x%lx",
+-		dwmac_tx_rx_descriptors, desc_uncached_addr, desc_phys_addr);
++	p->tx_descs = dwmac_tx_rx_descriptors;
++	p->rx_descs = &dwmac_tx_rx_descriptors[NB_TX_DESCS];
++	otafleet_dwmac_probe_trace(0x3513U);
+ 
+-	p->tx_descs = (void *)desc_uncached_addr;
+-	desc_uncached_addr += NB_TX_DESCS * sizeof(struct dwmac_dma_desc);
+-	p->rx_descs = (void *)desc_uncached_addr;
++	LOG_DBG("desc nocache %p phys 0x%lx",
++		dwmac_tx_rx_descriptors, desc_phys_addr);
+ 
+ 	p->tx_descs_phys = desc_phys_addr;
+ 	desc_phys_addr += NB_TX_DESCS * sizeof(struct dwmac_dma_desc);
+@@ -80,14 +81,17 @@ int dwmac_platform_init(const struct device *dev)
+ 			DMA_SYSBUS_MODE_EAME |
+ #endif
+ 			DMA_SYSBUS_MODE_FB);
++	otafleet_dwmac_probe_trace(0x3514U);
+ 
+ 	/* set up IRQs (still masked for now) */
+ 	IRQ_CONNECT(DT_INST_IRQN(0), DT_INST_IRQ(0, priority), dwmac_isr,
+ 		    DEVICE_DT_INST_GET(0), 0);
+ 	irq_enable(DT_INST_IRQN(0));
++	otafleet_dwmac_probe_trace(0x3515U);
+ 
+ 	/* retrieve MAC address */
+ 	ret = net_eth_mac_load(&mac_cfg, p->mac_addr);
++	otafleet_dwmac_probe_trace(0x3516U);
+ 	if (ret == -ENODATA) {
+ 		LOG_DBG("No MAC address configured");
+ 		return 0;
+@@ -113,6 +117,6 @@ ETH_NET_DEVICE_DT_INST_DEFINE(0,
+ 			      NULL,
+ 			      &dwmac_instance,
+ 			      &dwmac_config,
+-			      CONFIG_ETH_INIT_PRIORITY,
++			      CONFIG_ETH_DWMAC_INIT_PRIORITY,
+ 			      &dwmac_api,
+ 			      NET_ETH_MTU);
+diff --git a/drivers/ethernet/eth_nxp_enet_qos/eth_nxp_enet_qos_mac.c b/drivers/ethernet/eth_nxp_enet_qos/eth_nxp_enet_qos_mac.c
+index 2b86f2b9a1008039de2e011e11c5adfc0454a1c6..0d5edb2f3077bf44771bb9f3a053d670266ae4bd 100644
+--- a/drivers/ethernet/eth_nxp_enet_qos/eth_nxp_enet_qos_mac.c
++++ b/drivers/ethernet/eth_nxp_enet_qos/eth_nxp_enet_qos_mac.c
+@@ -394,6 +394,8 @@ static void eth_nxp_enet_qos_rx(struct k_work *work)
+ 		processed_len = pkt_len;
+ 
+ 		if ((desc->write.control3 & LAST_DESCRIPTOR_FLAG) == LAST_DESCRIPTOR_FLAG) {
++			int recv_result;
++
+ 			/* Propagate completed packet to network stack */
+ 			LOG_DBG("Receiving RX packet");
+ 
+@@ -430,8 +432,11 @@ static void eth_nxp_enet_qos_rx(struct k_work *work)
+ 			}
+ #endif /* CONFIG_PTP_CLOCK_NXP_ENET_QOS */
+ 
+-			if (net_recv_data(data->iface, pkt)) {
+-				LOG_WRN("RECV failed on pkt %p", pkt);
++			recv_result = net_recv_data(data->iface, pkt);
++			if (recv_result != 0) {
++				LOG_WRN("RECV failed on pkt %p: %d (len=%zu iface_up=%d)",
++					pkt, recv_result, net_pkt_get_len(pkt),
++					net_if_is_up(data->iface));
+ 				/* Error during processing, we continue with new buffer */
+ 				net_pkt_unref(pkt);
+ 				eth_stats_update_errors_rx(data->iface);
+diff --git a/drivers/ethernet/mdio/Kconfig.dwmac b/drivers/ethernet/mdio/Kconfig.dwmac
+index a30fb9f0420196b58a38de095fe5a64ad17def28..7096d296624a97fc9739876a9a38b303f7ea7a35 100644
+--- a/drivers/ethernet/mdio/Kconfig.dwmac
++++ b/drivers/ethernet/mdio/Kconfig.dwmac
+@@ -19,4 +19,12 @@ config MDIO_DWMAC_BUSY_CHECK_TIMEOUT
+ 	help
+ 	  Timeout used while waiting for MDIO transactions to complete.
+ 
++config MDIO_DWMAC_INIT_PRIORITY
++	int "Synopsys DesignWare MDIO init priority"
++	default MDIO_INIT_PRIORITY
++	help
++	  Initialization priority for the DesignWare MDIO child device. This
++	  can be ordered after its DesignWare MAC parent without changing the
++	  priority of unrelated MDIO controllers.
++
+ endif
+diff --git a/drivers/ethernet/mdio/mdio_dwmac.c b/drivers/ethernet/mdio/mdio_dwmac.c
+index 3b8b56bc454edba1858358f3832ef49e5955f793..f3f0a729dab9cdb4c7a8196037fa52a42fd08d81 100644
+--- a/drivers/ethernet/mdio/mdio_dwmac.c
++++ b/drivers/ethernet/mdio/mdio_dwmac.c
+@@ -343,7 +343,7 @@ static DEVICE_API(mdio, dwmac_mdio_api) = {
+ 	static struct dwmac_mdio_data dwmac_mdio_data_##inst;                                      \
+                                                                                                    \
+ 	DEVICE_DT_INST_DEFINE(inst, dwmac_mdio_init, NULL, &dwmac_mdio_data_##inst,                \
+-			      &dwmac_mdio_config_##inst, POST_KERNEL, CONFIG_MDIO_INIT_PRIORITY,   \
+-			      &dwmac_mdio_api);
++			      &dwmac_mdio_config_##inst, POST_KERNEL,                            \
++			      CONFIG_MDIO_DWMAC_INIT_PRIORITY, &dwmac_mdio_api);
+ 
+ DT_INST_FOREACH_STATUS_OKAY(DWMAC_MDIO_INIT)
+diff --git a/drivers/sdhc/imx_usdhc.c b/drivers/sdhc/imx_usdhc.c
+index 605298f720c04d576f095f13220780d5bd3dc8cd..a0734e5a3bd24238d8968e13c451db2c775d73b4 100644
+--- a/drivers/sdhc/imx_usdhc.c
++++ b/drivers/sdhc/imx_usdhc.c
+@@ -24,6 +24,24 @@
+ 
+ LOG_MODULE_REGISTER(usdhc, CONFIG_SDHC_LOG_LEVEL);
+ 
++/* Board applications may override this weak hook to publish bounded hardware
++ * breadcrumbs while a deferred controller is initialized.  Keeping the hook
++ * empty by default preserves the generic driver behaviour on every other SoC.
++ */
++__weak void imx_usdhc_init_trace(uint32_t stage)
++{
++	ARG_UNUSED(stage);
++}
++
++/* The transfer hook follows the same application-owned diagnostic contract as
++ * the init hook.  It stays empty for normal builds and lets board HIL firmware
++ * distinguish an SDK submission stall from a command or data IRQ timeout.
++ */
++__weak void imx_usdhc_transfer_trace(uint32_t stage)
++{
++	ARG_UNUSED(stage);
++}
++
+ #include <fsl_usdhc.h>
+ #include <zephyr/irq.h>
+ 
+@@ -501,6 +519,7 @@ static int imx_usdhc_transfer(const struct device *dev, struct usdhc_host_transf
+ 	dev_data->transfer_status = 0U;
+ 	/* Reset semaphore */
+ 	k_sem_reset(&dev_data->transfer_sem);
++	imx_usdhc_transfer_trace(0x3401U);
+ #ifdef CONFIG_IMX_USDHC_DMA_SUPPORT
+ #ifdef CONFIG_SDHC_SCATTER_GATHER_TRANSFER
+ 	error = USDHC_TransferScatterGatherADMANonBlocking(base, &dev_data->transfer_handle,
+@@ -513,30 +532,49 @@ static int imx_usdhc_transfer(const struct device *dev, struct usdhc_host_transf
+ 	error = USDHC_TransferNonBlocking(base, &dev_data->transfer_handle, NULL,
+ 					  request->transfer);
+ #endif
++	imx_usdhc_transfer_trace(0x3402U);
+ 	if (error == kStatus_USDHC_ReTuningRequest) {
+ 		return -EAGAIN;
+ 	} else if (error != kStatus_Success) {
+ 		return -EIO;
+ 	}
+ 	/* Wait for event to occur */
++	imx_usdhc_transfer_trace(0x3403U);
+ 	while ((dev_data->transfer_status & (TRANSFER_CMD_FLAGS | TRANSFER_DATA_FLAGS)) == 0) {
+ 		if (k_sem_take(&dev_data->transfer_sem, request->command_timeout)) {
++			LOG_ERR("CMD%u timeout: arg=0x%08x rsp0=0x%08x irq=0x%08x present=0x%08x words=%u",
++				request->transfer->command->index,
++				request->transfer->command->argument,
++				request->transfer->command->response[0],
++				USDHC_GetInterruptStatusFlags(base),
++				USDHC_GetPresentStatusFlags(base),
++				dev_data->transfer_handle.transferredWords);
+ 			return -ETIMEDOUT;
+ 		}
+ 	}
+ 	if (dev_data->transfer_status & TRANSFER_CMD_FAILED) {
+ 		return -EIO;
+ 	}
++	imx_usdhc_transfer_trace(0x3404U);
+ 	/* If data was sent, wait for that to complete */
+ 	if (request->transfer->data) {
++		imx_usdhc_transfer_trace(0x3405U);
+ 		while ((dev_data->transfer_status & TRANSFER_DATA_FLAGS) == 0) {
+ 			if (k_sem_take(&dev_data->transfer_sem, request->data_timeout)) {
++				LOG_ERR("CMD%u data timeout: arg=0x%08x rsp0=0x%08x irq=0x%08x present=0x%08x words=%u",
++					request->transfer->command->index,
++					request->transfer->command->argument,
++					request->transfer->command->response[0],
++					USDHC_GetInterruptStatusFlags(base),
++					USDHC_GetPresentStatusFlags(base),
++					dev_data->transfer_handle.transferredWords);
+ 				return -ETIMEDOUT;
+ 			}
+ 		}
+ 		if (dev_data->transfer_status & TRANSFER_DATA_FAILED) {
+ 			return -EIO;
+ 		}
++		imx_usdhc_transfer_trace(0x3406U);
+ 	}
+ 	return 0;
+ }
+@@ -785,7 +823,13 @@ static int imx_usdhc_request(const struct device *dev, struct sdhc_command *cmd,
+ 		 */
+ 		switch (cmd->opcode) {
+ 		case SD_WRITE_SINGLE_BLOCK:
+-			host_data.enableAutoCommand12 = true;
++			/*
++			 * CMD24 terminates after its single data block and must not
++			 * schedule CMD12.  Auto-CMD12 is only meaningful for a
++			 * multi-block transfer; enabling it here leaves USDHC waiting
++			 * for a stop phase which the eMMC never requires.
++			 */
++			host_data.enableAutoCommand12 = false;
+ 			host_data.txData = data->data;
+ 			break;
+ 		case SD_WRITE_MULTIPLE_BLOCK:
+@@ -799,7 +843,8 @@ static int imx_usdhc_request(const struct device *dev, struct sdhc_command *cmd,
+ 			host_data.txData = data->data;
+ 			break;
+ 		case SD_READ_SINGLE_BLOCK:
+-			host_data.enableAutoCommand12 = true;
++			/* CMD17 is self-terminating; do not issue Auto-CMD12. */
++			host_data.enableAutoCommand12 = false;
+ 			host_data.rxData = data->data;
+ 			break;
+ 		case SD_READ_MULTIPLE_BLOCK:
+@@ -1127,11 +1172,13 @@ static int imx_usdhc_init(const struct device *dev)
+ 	};
+ 
+ 	DEVICE_MMIO_NAMED_MAP(dev, usdhc_mmio, K_MEM_CACHE_NONE | K_MEM_DIRECT_MAP);
++	imx_usdhc_init_trace(0x3101U);
+ 
+ 	if (!device_is_ready(cfg->clock_dev)) {
+ 		LOG_ERR("clock control device not ready");
+ 		return -ENODEV;
+ 	}
++	imx_usdhc_init_trace(0x3102U);
+ 
+ 	if (cfg->reset.dev != NULL) {
+ 		if (!device_is_ready(cfg->reset.dev)) {
+@@ -1145,22 +1192,29 @@ static int imx_usdhc_init(const struct device *dev)
+ 			return ret;
+ 		}
+ 	}
++	imx_usdhc_init_trace(0x3103U);
+ 
+ 	ret = pinctrl_apply_state(cfg->pincfg, PINCTRL_STATE_DEFAULT);
+ 	if (ret) {
+ 		return ret;
+ 	}
++	imx_usdhc_init_trace(0x3104U);
+ 	base = get_base(dev);
+ 	USDHC_TransferCreateHandle(base, &data->transfer_handle, &callbacks, (void *)dev);
++	imx_usdhc_init_trace(0x3105U);
+ 	cfg->irq_config_func(dev);
++	imx_usdhc_init_trace(0x3106U);
+ 
+ 	host_config.dataTimeout = cfg->data_timeout;
+ 	host_config.endianMode = kUSDHC_EndianModeLittle;
+ 	host_config.readWatermarkLevel = cfg->read_watermark;
+ 	host_config.writeWatermarkLevel = cfg->write_watermark;
++	imx_usdhc_init_trace(0x3107U);
+ 	USDHC_Init(base, &host_config);
++	imx_usdhc_init_trace(0x3108U);
+ 	/* Read host controller properties */
+ 	imx_usdhc_init_host_props(dev);
++	imx_usdhc_init_trace(0x3109U);
+ 	/* Set power GPIO low, so card starts powered off */
+ 	if (cfg->pwr_gpio.port) {
+ 		ret = gpio_pin_configure_dt(&cfg->pwr_gpio, GPIO_OUTPUT_INACTIVE);
+@@ -1206,6 +1260,7 @@ static int imx_usdhc_init(const struct device *dev)
+ 		imx_usdhc_select_1_8v(base, true);
+ 		data->host_io.signal_voltage = SD_VOL_1_8_V;
+ 	}
++	imx_usdhc_init_trace(0x310aU);
+ 
+ 	return k_sem_init(&data->transfer_sem, 0, 1);
+ }
+diff --git a/drivers/spi/spi_nxp_lpspi/spi_nxp_lpspi.c b/drivers/spi/spi_nxp_lpspi/spi_nxp_lpspi.c
+index a0c818d3603d8e44f71b4ec4a5140435fde061f2..8ccef6c20efb41e378ca4a6bd78b5ad374beab7e 100644
+--- a/drivers/spi/spi_nxp_lpspi/spi_nxp_lpspi.c
++++ b/drivers/spi/spi_nxp_lpspi/spi_nxp_lpspi.c
+@@ -460,7 +460,7 @@ static DEVICE_API(spi, lpspi_driver_api) = {
+ 
+ static int lpspi_init(const struct device *dev)
+ {
+-	LPSPI_Type *base = (LPSPI_Type *)DEVICE_MMIO_NAMED_GET(dev, reg_base);
++	LPSPI_Type *base;
+ 	struct lpspi_data *data = dev->data;
+ 	int err = 0;
+ 
+@@ -468,6 +468,7 @@ static int lpspi_init(const struct device *dev)
+ 	if (err) {
+ 		return err;
+ 	}
++	base = (LPSPI_Type *)DEVICE_MMIO_NAMED_GET(dev, reg_base);
+ 
+ 	/* Starting config should be master with active low CS, to make sure
+ 	 * the CS lines are configured properly at init for the most common use
+diff --git a/drivers/spi/spi_nxp_lpspi/spi_nxp_lpspi_common.c b/drivers/spi/spi_nxp_lpspi/spi_nxp_lpspi_common.c
+index 4d798c82b492d2e853674d0a815924fe961086d2..341c9e3962693ee0cbd23689699f6bc76f56c425 100644
+--- a/drivers/spi/spi_nxp_lpspi/spi_nxp_lpspi_common.c
++++ b/drivers/spi/spi_nxp_lpspi/spi_nxp_lpspi_common.c
+@@ -395,12 +395,13 @@ static int lpspi_module_system_init(const struct device *dev)
+ 
+ int spi_nxp_init_common(const struct device *dev)
+ {
+-	LPSPI_Type *base = (LPSPI_Type *)DEVICE_MMIO_NAMED_GET(dev, reg_base);
++	LPSPI_Type *base;
+ 	const struct lpspi_config *config = dev->config;
+ 	struct lpspi_data *data = dev->data;
+ 	int err = 0;
+ 
+ 	DEVICE_MMIO_NAMED_MAP(dev, reg_base, K_MEM_CACHE_NONE | K_MEM_DIRECT_MAP);
++	base = (LPSPI_Type *)DEVICE_MMIO_NAMED_GET(dev, reg_base);
+ 
+ 	if (!device_is_ready(config->clock_dev)) {
+ 		LOG_ERR("clock control device not ready");
+diff --git a/include/zephyr/net/http/client.h b/include/zephyr/net/http/client.h
+index 0bd7372f312b9af854ba047c8d2bd7ef7e4daefc..9c6d585fd3bbf3557b99fffe044f52f836d61636 100644
+--- a/include/zephyr/net/http/client.h
++++ b/include/zephyr/net/http/client.h
+@@ -347,6 +347,25 @@ struct http_request {
+ int http_client_req(int sock, struct http_request *req,
+ 		    int32_t timeout, void *user_data);
+ 
++/** Blocking, serialized byte stream. Each callback must honor timeout_ms and
++ * return a positive byte count or a negative errno. recv may return zero for EOF.
++ * Partial transfers are supported. The caller owns the context and connection
++ * throughout the request, including TLS authentication and eventual close.
++ */
++struct http_client_io {
++	void *context;
++	int (*send)(void *context, const void *data, size_t length, int32_t timeout_ms);
++	int (*recv)(void *context, void *data, size_t length, int32_t timeout_ms);
++};
++
++/** HTTP request over an already connected byte stream, using the normal parser.
++ * timeout must be positive and bounds the whole request in milliseconds.
++ * Legacy socket-writing payload_cb and optional_headers_cb are unsupported.
++ * Return semantics match http_client_req. No socket ownership is transferred.
++ */
++int http_client_req_with_io(struct http_request *req, int32_t timeout,
++			    void *user_data, const struct http_client_io *io);
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/samples/boards/nxp/tflm_neutron/src/models/mcxn/model.hpp b/samples/boards/nxp/tflm_neutron/src/models/mcxn/model.hpp
+index b8b81fe22b2769fff1ca1c4cfa4d280160b3fc79..632236d0b8a6863a6e0e5b466d4db6e63cb40217 100644
+--- a/samples/boards/nxp/tflm_neutron/src/models/mcxn/model.hpp
++++ b/samples/boards/nxp/tflm_neutron/src/models/mcxn/model.hpp
+@@ -19,7 +19,7 @@
+  * Model data must be 4-byte aligned for flatbuffers float access
+  */
+ 
+-static uint8_t g_model[] __ALIGNED(16) = {
++static const uint8_t g_model[] __ALIGNED(16) = {
+ 	0x20, 0x00, 0x00, 0x00, 0x54, 0x46, 0x4c, 0x33, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x12,
+ 	0x00, 0x1c, 0x00, 0x04, 0x00, 0x08, 0x00, 0x0c, 0x00, 0x10, 0x00, 0x14, 0x00, 0x00, 0x00,
+ 	0x18, 0x00, 0x12, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x73, 0x01, 0x00, 0x88,
+diff --git a/subsys/net/lib/http/http_client.c b/subsys/net/lib/http/http_client.c
+index 2937d0b289efb7d5de23ca4a8711c7adda3f2095..f12518a25aeda1fcddf93d7b2f1a0b272e80f932 100644
+--- a/subsys/net/lib/http/http_client.c
++++ b/subsys/net/lib/http/http_client.c
+@@ -31,11 +31,32 @@ LOG_MODULE_REGISTER(net_http_client, CONFIG_NET_HTTP_LOG_LEVEL);
+ #define HTTP_CONTENT_LEN_SIZE 11
+ #define MAX_SEND_BUF_LEN CONFIG_HTTP_CLIENT_SEND_BUF_SIZE
+ 
+-static int sendall(int sock, const void *buf, size_t len,
++static int sendall(const struct http_client_io *io, int sock, const void *buf, size_t len,
+ 			const k_timepoint_t req_end_timepoint)
+ {
+ 	while (len) {
+-		ssize_t out_len = zsock_send(sock, buf, len, 0);
++		ssize_t out_len;
++
++		if (io) {
++			int32_t remaining = k_ticks_to_ms_ceil32(
++				sys_timepoint_timeout(req_end_timepoint).ticks);
++
++			if (remaining <= 0) {
++				return -ETIMEDOUT;
++			}
++			out_len = io->send(io->context, buf, len, remaining);
++			if (out_len < 0) {
++				return out_len;
++			}
++			if (out_len == 0 || (size_t)out_len > len) {
++				return -EIO;
++			}
++			buf = (const char *)buf + out_len;
++			len -= out_len;
++			continue;
++		}
++
++		out_len = zsock_send(sock, buf, len, 0);
+ 
+ 		if ((out_len == 0) || (out_len < 0 && errno == EAGAIN)) {
+ 			struct zsock_pollfd pfd;
+@@ -66,7 +87,7 @@ static int sendall(int sock, const void *buf, size_t len,
+ 	return 0;
+ }
+ 
+-static int http_send_data(int sock, char *send_buf,
++static int http_send_data(const struct http_client_io *io, int sock, char *send_buf,
+ 			  size_t send_buf_max_len, size_t *send_buf_pos,
+ 			  const k_timepoint_t req_end_timepoint,
+ 			  ...)
+@@ -102,7 +123,7 @@ static int http_send_data(int sock, char *send_buf,
+ 				LOG_HEXDUMP_DBG(send_buf, end_of_send,
+ 						"Data to send");
+ 
+-				ret = sendall(sock, send_buf, end_of_send, req_end_timepoint);
++				ret = sendall(io, sock, send_buf, end_of_send, req_end_timepoint);
+ 				if (ret < 0) {
+ 					NET_DBG("Cannot send %d bytes (%d)",
+ 						end_of_send, ret);
+@@ -141,14 +162,14 @@ err:
+ 	return ret;
+ }
+ 
+-static int http_flush_data(int sock, const char *send_buf, size_t send_buf_len,
++static int http_flush_data(const struct http_client_io *io, int sock, const char *send_buf, size_t send_buf_len,
+ 				const k_timepoint_t req_end_timepoint)
+ {
+ 	int ret;
+ 
+ 	LOG_HEXDUMP_DBG(send_buf, send_buf_len, "Data to send");
+ 
+-	ret = sendall(sock, send_buf, send_buf_len, req_end_timepoint);
++	ret = sendall(io, sock, send_buf, send_buf_len, req_end_timepoint);
+ 	if (ret < 0) {
+ 		return ret;
+ 	}
+@@ -477,7 +498,7 @@ static int http_report_progress(struct http_request *req)
+ 	return 0;
+ }
+ 
+-static int http_wait_data(int sock, struct http_request *req, const k_timepoint_t req_end_timepoint)
++static int http_wait_data(const struct http_client_io *io, int sock, struct http_request *req, const k_timepoint_t req_end_timepoint)
+ {
+ 	int total_received = 0;
+ 	size_t offset = 0, processed = 0;
+@@ -494,7 +515,16 @@ static int http_wait_data(int sock, struct http_request *req, const k_timepoint_
+ 		int req_timeout_ms = (req_timeout_ticks == K_TICKS_FOREVER) ?
+ 				     -1 : k_ticks_to_ms_ceil32(req_timeout_ticks);
+ 
+-		ret = zsock_poll(fds, nfds, req_timeout_ms);
++		if (io) {
++			if (req_timeout_ms <= 0) {
++				return -ETIMEDOUT;
++			}
++			/* The stream callback blocks within the remaining request budget. */
++			ret = 1;
++			fds[0].revents = ZSOCK_POLLIN;
++		} else {
++			ret = zsock_poll(fds, nfds, req_timeout_ms);
++		}
+ 		if (ret == 0) {
+ 			LOG_DBG("Timeout");
+ 			ret = -ETIMEDOUT;
+@@ -516,13 +546,21 @@ static int http_wait_data(int sock, struct http_request *req, const k_timepoint_
+ 			ret = -EBADF;
+ 			goto error;
+ 		} else if (fds[0].revents & ZSOCK_POLLIN) {
+-			received = zsock_recv(sock, req->internal.response.recv_buf + offset,
+-					      req->internal.response.recv_buf_len - offset, 0);
++			size_t available = req->internal.response.recv_buf_len - offset;
++
++			received = io ? io->recv(io->context,
++					req->internal.response.recv_buf + offset,
++					available, req_timeout_ms) :
++				zsock_recv(sock, req->internal.response.recv_buf + offset,
++					   available, 0);
++			if (received > 0 && (size_t)received > available) {
++				return -EIO;
++			}
+ 			if (received == 0 && total_received == 0) {
+ 				/* Connection closed, no data received */
+ 				goto closed;
+ 			} else if (received < 0) {
+-				ret = -errno;
++				ret = io ? received : -errno;
+ 				goto error;
+ 			}
+ 
+@@ -626,8 +664,8 @@ error:
+ 	return ret;
+ }
+ 
+-int http_client_req(int sock, struct http_request *req,
+-		    int32_t timeout, void *user_data)
++static int http_client_request(const struct http_client_io *io, int sock,
++			       struct http_request *req, int32_t timeout, void *user_data)
+ {
+ 	/* Utilize the network usage by sending data in bigger blocks */
+ 	char send_buf[MAX_SEND_BUF_LEN];
+@@ -639,7 +677,7 @@ int http_client_req(int sock, struct http_request *req,
+ 	k_timeout_t req_timeout = (timeout == SYS_FOREVER_MS) ? K_FOREVER : K_MSEC(timeout);
+ 	k_timepoint_t req_end_timepoint = sys_timepoint_calc(req_timeout);
+ 
+-	if (sock < 0 || req == NULL || req->response == NULL ||
++	if ((!io && sock < 0) || req == NULL || req->response == NULL ||
+ 	    req->recv_buf == NULL || req->recv_buf_len == 0) {
+ 		return -EINVAL;
+ 	}
+@@ -655,7 +693,7 @@ int http_client_req(int sock, struct http_request *req,
+ 
+ 	method = http_method_str(req->method);
+ 
+-	ret = http_send_data(sock, send_buf, send_buf_max_len, &send_buf_pos,
++	ret = http_send_data(io, sock, send_buf, send_buf_max_len, &send_buf_pos,
+ 				req_end_timepoint, method,
+ 				" ", req->url, " ", req->protocol,
+ 				HTTP_CRLF, NULL);
+@@ -666,7 +704,7 @@ int http_client_req(int sock, struct http_request *req,
+ 	total_sent += ret;
+ 
+ 	if (req->port) {
+-		ret = http_send_data(sock, send_buf, send_buf_max_len,
++		ret = http_send_data(io, sock, send_buf, send_buf_max_len,
+ 					&send_buf_pos, req_end_timepoint, "Host", ": ", req->host,
+ 					":", req->port, HTTP_CRLF, NULL);
+ 
+@@ -676,7 +714,7 @@ int http_client_req(int sock, struct http_request *req,
+ 
+ 		total_sent += ret;
+ 	} else {
+-		ret = http_send_data(sock, send_buf, send_buf_max_len,
++		ret = http_send_data(io, sock, send_buf, send_buf_max_len,
+ 				     &send_buf_pos, req_end_timepoint, "Host", ": ", req->host,
+ 				     HTTP_CRLF, NULL);
+ 
+@@ -688,7 +726,7 @@ int http_client_req(int sock, struct http_request *req,
+ 	}
+ 
+ 	if (req->optional_headers_cb) {
+-		ret = http_flush_data(sock, send_buf, send_buf_pos, req_end_timepoint);
++		ret = http_flush_data(io, sock, send_buf, send_buf_pos, req_end_timepoint);
+ 		if (ret < 0) {
+ 			goto out;
+ 		}
+@@ -705,7 +743,7 @@ int http_client_req(int sock, struct http_request *req,
+ 	} else {
+ 		for (i = 0; req->optional_headers && req->optional_headers[i];
+ 		     i++) {
+-			ret = http_send_data(sock, send_buf, send_buf_max_len,
++			ret = http_send_data(io, sock, send_buf, send_buf_max_len,
+ 					     &send_buf_pos, req_end_timepoint,
+ 					     req->optional_headers[i], NULL);
+ 			if (ret < 0) {
+@@ -717,7 +755,7 @@ int http_client_req(int sock, struct http_request *req,
+ 	}
+ 
+ 	for (i = 0; req->header_fields && req->header_fields[i]; i++) {
+-		ret = http_send_data(sock, send_buf, send_buf_max_len,
++		ret = http_send_data(io, sock, send_buf, send_buf_max_len,
+ 				     &send_buf_pos, req_end_timepoint, req->header_fields[i],
+ 				     NULL);
+ 		if (ret < 0) {
+@@ -728,7 +766,7 @@ int http_client_req(int sock, struct http_request *req,
+ 	}
+ 
+ 	if (req->content_type_value) {
+-		ret = http_send_data(sock, send_buf, send_buf_max_len,
++		ret = http_send_data(io, sock, send_buf, send_buf_max_len,
+ 				     &send_buf_pos, req_end_timepoint, "Content-Type", ": ",
+ 				     req->content_type_value, HTTP_CRLF, NULL);
+ 		if (ret < 0) {
+@@ -749,13 +787,13 @@ int http_client_req(int sock, struct http_request *req,
+ 				goto out;
+ 			}
+ 
+-			ret = http_send_data(sock, send_buf, send_buf_max_len,
++			ret = http_send_data(io, sock, send_buf, send_buf_max_len,
+ 						&send_buf_pos, req_end_timepoint,
+ 						"Content-Length", ": ",
+ 						content_len_str, HTTP_CRLF,
+ 						HTTP_CRLF, NULL);
+ 		} else {
+-			ret = http_send_data(sock, send_buf, send_buf_max_len,
++			ret = http_send_data(io, sock, send_buf, send_buf_max_len,
+ 				     &send_buf_pos, req_end_timepoint, HTTP_CRLF, NULL);
+ 		}
+ 
+@@ -765,7 +803,7 @@ int http_client_req(int sock, struct http_request *req,
+ 
+ 		total_sent += ret;
+ 
+-		ret = http_flush_data(sock, send_buf, send_buf_pos, req_end_timepoint);
++		ret = http_flush_data(io, sock, send_buf, send_buf_pos, req_end_timepoint);
+ 		if (ret < 0) {
+ 			goto out;
+ 		}
+@@ -789,7 +827,7 @@ int http_client_req(int sock, struct http_request *req,
+ 				length = req->payload_len;
+ 			}
+ 
+-			ret = sendall(sock, req->payload, length, req_end_timepoint);
++			ret = sendall(io, sock, req->payload, length, req_end_timepoint);
+ 			if (ret < 0) {
+ 				goto out;
+ 			}
+@@ -797,7 +835,7 @@ int http_client_req(int sock, struct http_request *req,
+ 			total_sent += length;
+ 		}
+ 	} else {
+-		ret = http_send_data(sock, send_buf, send_buf_max_len,
++		ret = http_send_data(io, sock, send_buf, send_buf_max_len,
+ 				     &send_buf_pos, req_end_timepoint, HTTP_CRLF, NULL);
+ 		if (ret < 0) {
+ 			goto out;
+@@ -807,7 +845,7 @@ int http_client_req(int sock, struct http_request *req,
+ 	}
+ 
+ 	if (send_buf_pos > 0) {
+-		ret = http_flush_data(sock, send_buf, send_buf_pos, req_end_timepoint);
++		ret = http_flush_data(io, sock, send_buf, send_buf_pos, req_end_timepoint);
+ 		if (ret < 0) {
+ 			goto out;
+ 		}
+@@ -821,7 +859,7 @@ int http_client_req(int sock, struct http_request *req,
+ 				&req->internal.parser_settings);
+ 
+ 	/* Request is sent, now wait data to be received */
+-	total_recv = http_wait_data(sock, req, req_end_timepoint);
++	total_recv = http_wait_data(io, sock, req, req_end_timepoint);
+ 	if (total_recv < 0) {
+ 		NET_DBG("Wait data failure (%d)", total_recv);
+ 		ret = total_recv;
+@@ -835,3 +873,22 @@ int http_client_req(int sock, struct http_request *req,
+ out:
+ 	return ret;
+ }
++
++int http_client_req(int sock, struct http_request *req,
++		    int32_t timeout, void *user_data)
++{
++	return http_client_request(NULL, sock, req, timeout, user_data);
++}
++
++int http_client_req_with_io(struct http_request *req, int32_t timeout,
++			    void *user_data, const struct http_client_io *io)
++{
++	if (!io || !io->send || !io->recv || !req || timeout <= 0) {
++		return -EINVAL;
++	}
++	/* These callbacks write directly to a socket and cannot use this stream. */
++	if (req->payload_cb || req->optional_headers_cb) {
++		return -ENOTSUP;
++	}
++	return http_client_request(io, -1, req, timeout, user_data);
++}

@@ -1,0 +1,10 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Opt-in wiring for an FT6336-compatible module only. Reserve H1-25. */
+/ {
+    chosen { zephyr,touch = &ft6336; };
+};
+&ft6336 {
+    status = "okay";
+    reset-gpios = <&gpio1 15 GPIO_ACTIVE_LOW>;
+    screen-height = <271>;
+};

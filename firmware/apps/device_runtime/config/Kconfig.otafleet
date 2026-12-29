@@ -1,0 +1,228 @@
+mainmenu "OTAFleet MCU Agent"
+
+# The pinned ITS implementation uses nested 6 KiB automatic buffers. Its
+# callers cannot run on MCUmgr's upstream 2 KiB workqueue stack.
+config MCUMGR_TRANSPORT_WORKQUEUE_STACK_SIZE
+	default 24576 if OTAFLEET_WIFI_CONFIG_MCUMGR
+
+source "Kconfig.zephyr"
+
+config OTAFLEET_OTA_PUBLIC_RELAY
+	bool "Outbound WSS relay for end-to-end control mTLS"
+	select WEBSOCKET_CLIENT
+	# RFC 6455 Sec-WebSocket-Accept uses SHA-1, independently of TLS signatures.
+	select PSA_WANT_ALG_SHA_1
+	default y
+	help
+	  An optional factory-provisioned relay hostname carries the existing
+	  authenticated control protocol over public HTTPS. Empty hostname keeps
+	  direct mTLS. Both outer relay and inner control server are verified;
+	  failure never falls back to unauthenticated or private transport.
+
+config OTAFLEET_RUNTIME_LARGE_BUFFERS_IN_EXTERNAL_RAM
+	bool "Place bounded runtime buffers in external RAM"
+	default n
+	help
+	  Move explicitly bounded, main-thread-only runtime buffers to a board's
+	  declared external RAM region. Keep this disabled unless the board brings
+	  external RAM up before application code runs. Interrupt-owned, driver and
+	  stack storage always remain in their native memory regions.
+
+config OTAFLEET_RUNTIME_LARGE_BUFFER_MEMORY_REGION
+	string "Linker section for bounded runtime buffer storage"
+	default ".bss"
+	help
+	  A board may select a declared RAM region for bounded, caller-owned
+	  runtime buffers such as the nested TLS relay session and command page.
+	  Storage is initialized before each use; no raw address or expanded memory
+	  boundary is assumed by the application or transport modules.
+
+choice OTAFLEET_NETWORK_LINK
+	prompt "Production OTA network link"
+	default OTAFLEET_NETWORK_ETHERNET
+	help
+	  Select the physical link used by the shared outbound HTTPS OTA agent.
+	  Endpoints, addresses and credentials remain factory-provisioned data.
+
+config OTAFLEET_NETWORK_ETHERNET
+	bool "Ethernet"
+
+config OTAFLEET_NETWORK_WIFI
+	bool "Wi-Fi station"
+	depends on WIFI
+
+endchoice
+
+config OTAFLEET_WIFI_RUNTIME_CONFIG
+	bool "Transactional runtime Wi-Fi configuration"
+	default y
+	depends on OTAFLEET_NETWORK_WIFI
+	help
+	  Store network settings independently of application firmware. Accept
+	  changes only from the UART transport (physical possession or a trusted
+	  Gateway serial connection), never unauthenticated UDP/BLE MCUmgr.
+	  A candidate is committed only after authenticated OTAFleet connectivity;
+	  interruption or timeout restores the previous configuration.
+
+config OTAFLEET_WIFI_CONFIG_MCUMGR
+	bool "Configure Wi-Fi over local MCUmgr UART"
+	default y
+	depends on OTAFLEET_WIFI_RUNTIME_CONFIG && MCUMGR_TRANSPORT_UART
+	select SMP_CLIENT
+	select MCUMGR_SMP_CBOR_MIN_DECODING_LEVEL_2
+
+config OTAFLEET_WIFI_REMOTE_CONFIG
+	bool "Wi-Fi-only configuration over outbound authenticated HTTPS"
+	depends on OTAFLEET_WIFI_RUNTIME_CONFIG
+	default y
+	help
+	  Poll the separate versioned Wi-Fi control API only at the idle OTA boundary.
+	  Device identity and peer certificate validation use the existing TLS path.
+	  The server must separately enable its encrypted Wi-Fi control authority.
+
+config OTAFLEET_WIFI_CONFIG_TRIAL_SECONDS
+	int "Maximum candidate Wi-Fi trial duration"
+	depends on OTAFLEET_WIFI_RUNTIME_CONFIG
+	range 60 600
+	default 180
+
+config OTAFLEET_WIFI_SOFTAP_SETUP
+	bool "Physical-button local HTTPS Wi-Fi setup"
+	depends on OTAFLEET_WIFI_RUNTIME_CONFIG
+	depends on WIFI_USAGE_MODE_STA_AP && GPIO && NET_DHCPV4_SERVER
+	depends on NET_INTERFACE_NAME
+	default n
+	help
+	  Temporary per-device authenticated AP, isolated from the OTA station.
+	  Requires a separately provisioned server identity and sw0 button.
+	  No open AP, plaintext HTTP, network shell, or automatic exposure on outage.
+
+config OTAFLEET_WEB_DASHBOARD
+	bool "Embedded diagnostic dashboard with shared signed OTA networking"
+	depends on OTAFLEET_NETWORK_WIFI && OTAFLEET_WIFI_RUNTIME_CONFIG
+	depends on HTTP_SERVER && HTTP_SERVER_WEBSOCKET && NET_LOOPBACK
+	default n
+	help
+	  Embed the full frontend from apps/web_browser/dist in the signed MCU firmware. The
+	  dashboard exposes nonsecret read-only diagnostics; Wi-Fi credentials and
+	  firmware updates retain their existing authenticated control paths.
+	  Never starts a second Wi-Fi manager or confirms a failed web service.
+
+config OTAFLEET_WEB_DASHBOARD_PORT
+	int "Read-only diagnostic dashboard HTTP port"
+	depends on OTAFLEET_WEB_DASHBOARD
+	range 1 65535
+	default 80
+	help
+	  Public read-only diagnostic service port.
+	  Use a different port from the protected HTTPS setup/recovery services.
+
+config OTAFLEET_WEB_DASHBOARD_HEALTH_PORT
+	int "Loopback-only dashboard health HTTP port"
+	depends on OTAFLEET_WEB_DASHBOARD
+	range 1 65535
+	default 8081
+	help
+	  Separate loopback-only listener serviced by the same HTTP thread, with
+	  one reserved client slot. Must differ from the public dashboard port.
+
+config OTAFLEET_OTA_ROUTE_KIND
+	string
+	default "direct_wifi" if OTAFLEET_NETWORK_WIFI
+	default "direct_ethernet"
+
+config OTAFLEET_OTA_MANIFEST_PROTOCOL
+	string
+	default "wifi" if OTAFLEET_NETWORK_WIFI
+	default "ethernet"
+
+config OTAFLEET_OTA_WATCHDOG_TIMEOUT_MS
+	int "Runtime OTA watchdog timeout in milliseconds"
+	range 25000 120000
+	default 90000 if SOC_SERIES_ESP32S3
+	default 25000
+	help
+	  Bounds a stalled application or network-driver operation. ESP32-S3 uses a
+	  longer, still finite interval because its radio and external-PSRAM device
+	  initialization can exceed 25 seconds before the main loop can feed the
+	  watchdog. Other supported MCU families retain the 25-second bound.
+
+menu "OTAFleet hardware profile"
+
+config OTAFLEET_OTA_CONTROL_HTTP_TIMEOUT_MS
+	int "Control-plane HTTPS per-I/O timeout in milliseconds"
+	range 5000 20000
+	default 15000
+	help
+	  Bounds each control-plane lock, connect and HTTP wait below the mandatory
+	  platform hardware-watchdog window. An unconfirmed test boot additionally
+	  clamps every wait to its shared absolute dependency deadline. Artifact
+	  downloads use a separate progress-fed timeout because a signed image is
+	  much larger than control JSON.
+
+config OTAFLEET_OTA_CONTROL_REQUEST_TIMEOUT_MS
+	int "Control-plane HTTPS total request budget in milliseconds"
+	range 30000 120000
+	default 60000
+	help
+	  Bounds the combined lock, DNS, protected-credential validation, TLS and
+	  HTTP phases of a normal control request. Each I/O wait retains the shorter
+	  control HTTP timeout, and only completed progress services the watchdog.
+	  Explicit test-boot requests retain their caller's absolute deadline.
+	  Artifact connections use this setup budget before their separate bounded
+	  progress-fed streaming timeout begins.
+
+config OTAFLEET_OTA_ARTIFACT_HTTP_TIMEOUT_MS
+	int "Signed artifact HTTPS download timeout in milliseconds"
+	range 30000 900000
+	default 300000
+	help
+	  Bounds one complete immutable artifact transfer, including writes to the
+	  secondary MCUboot slot. The watchdog is fed only after verified receive,
+	  flash-write and hash progress, so this does not hide a stalled transfer.
+
+config OTAFLEET_TEST_BOOT_SOAK_SECONDS
+	int "Minimum healthy test-boot soak before MCUboot confirmation"
+	range 15 900
+	default 30
+	help
+	  An unconfirmed image must keep its application workload, network path,
+	  and authenticated control-plane session healthy for this duration before
+	  it is confirmed. A reset during this window triggers native MCUboot revert.
+
+config OTAFLEET_TEST_BOOT_ABSOLUTE_DEADLINE_SECONDS
+	int "Unconfirmed test-boot dependency decision deadline"
+	range 30 3600
+	default 300
+	help
+	  Monotonic decision deadline started immediately after the boot watchdog for
+	  an MCUboot test image. Network, DNS, TLS and control-plane recovery may
+	  restart the continuous health soak, but cannot extend this deadline or
+	  permit confirmation after it. A synchronous driver operation can delay the
+	  software reboot; the mandatory platform hardware watchdog bounds that
+	  overrun and MCUboot then reverts the unconfirmed image.
+
+config OTAFLEET_ROLLBACK_STABLE_SOAK_SECONDS
+	int "Stable runtime interval used to decay crash-loop history"
+	range 60 86400
+	default 300
+	help
+	  A confirmed image needs two complete healthy intervals before an old
+	  isolated watchdog fault is cleared. The rollback monitor remains armed.
+
+config OTAFLEET_HARDWARE_PROFILE_NAME
+	string "Immutable hardware profile name"
+	default "base-ota"
+	help
+	  Stable identifier embedded in logs and artifact metadata. Build profiles
+	  set this value; runtime device identity is never encoded here.
+
+config OTAFLEET_PROFILE_USB_MCUMGR
+	bool "Local USB CDC MCUmgr recovery"
+	depends on MCUMGR && UART_MCUMGR && (USB_DEVICE_STACK_NEXT || SERIAL_ESP32_USB)
+	default n
+	help
+	  Enables the local, physical maintenance channel. It does not expose an
+	  unauthenticated network management service.
+
+endmenu

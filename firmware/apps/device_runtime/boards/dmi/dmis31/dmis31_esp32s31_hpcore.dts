@@ -1,0 +1,345 @@
+/*
+ * DMIS31: ESP32-S31-WROOM-3-N16R16V, 16 MB flash, 16 MB PSRAM.
+ *
+ * Pin map (identical to the board's Linux BSP):
+ *   console  UART0 TX58 RX59 (CP2102)
+ *   RS485    UART1 TX6 RX7, DE/RE# GPIO2 (high = drive)
+ *   CAN FD   TWAI0 TX4 RX5, transceiver STB GPIO3 (low = normal)
+ *   I2C0     SDA0 SCL1, PCF8563 @0x51, 100 kHz
+ *   Ethernet RMII + RTL8201F @1, MDC10 MDIO11 RST14, 50 MHz oscillator on
+ *            REF_CLK (GPIO13); driver from upstream PR #127887 (patches/zephyr)
+ *   SD       SPI mode on SPI3: CLK24 CMD/MOSI25 D0/MISO20 D3/CS23
+ *            (CMD rests low, the SDMMC controller cannot be used)
+ *   RGB      WS2812B GPIO17 (RMT ch0)   buzzer GPIO16 (LEDC ch1)
+ *   H1       UART2 35/38, SPI2 36/37/40 CS43, PWM 39 (LEDC ch0), ADC1 ch0 42,
+ *            LCD ST7735S DC44 RST45, GPIO 44-57
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+/dts-v1/;
+
+#include <espressif/esp32s31/esp32s31.dtsi>
+#include "dmis31_esp32s31_hpcore-pinctrl.dtsi"
+#include <zephyr/dt-bindings/led/led.h>
+#include <zephyr/dt-bindings/pwm/pwm.h>
+#include <zephyr/dt-bindings/adc/adc.h>
+#include <zephyr/dt-bindings/mipi_dbi/mipi_dbi.h>
+#include <espressif/partitions_0x2000_default_16M.dtsi>
+
+/ {
+	compatible = "dmi,dmis31", "espressif,esp32s31";
+	model = "DMIS31 HP Core";
+
+	chosen {
+		zephyr,sram = &sramhp;
+		zephyr,console = &uart0;
+		zephyr,shell-uart = &uart0;
+		zephyr,flash = &flash0;
+		zephyr,code-partition = &slot0_partition;
+		zephyr,canbus = &twai0;
+		zephyr,display = &st7735s;
+	};
+
+	aliases {
+		led-strip = &led_strip;
+		watchdog0 = &wdt0;
+		rtc = &pcf8563;
+		rs485 = &uart1;
+		h1-uart = &uart2;
+		buzzer = &buzzer;
+		lcd-backlight = &lcd_backlight;
+	};
+
+	zephyr,user {
+		io-channels = <&adc0 0>;	/* H1 pin 14, GPIO42 */
+	};
+
+	led_strip: ws2812 {
+		compatible = "worldsemi,ws2812-pulse-io";
+		pulse-ios = <&rmt 0>;
+		chain-length = <1>;
+		color-mapping = <LED_COLOR_ID_GREEN
+				 LED_COLOR_ID_RED
+				 LED_COLOR_ID_BLUE>;
+		reset-delay = <300>;
+	};
+
+	pwmleds {
+		compatible = "pwm-leds";
+
+		lcd_backlight: pwm_led_0 {
+			label = "H1 pin 13 PWM / LCD backlight";
+			pwms = <&ledc0 0 PWM_KHZ(1) PWM_POLARITY_NORMAL>;
+		};
+
+		buzzer: pwm_led_1 {
+			label = "Buzzer";
+			pwms = <&ledc0 1 PWM_HZ(2700) PWM_POLARITY_NORMAL>;
+		};
+	};
+
+	can_phy: can-phy {
+		compatible = "can-transceiver-gpio";
+		standby-gpios = <&gpio0 3 GPIO_ACTIVE_HIGH>;
+		max-bitrate = <5000000>;
+		#phy-cells = <0>;
+	};
+
+	mipi_dbi {
+		compatible = "zephyr,mipi-dbi-spi";
+		dc-gpios = <&gpio1 12 GPIO_ACTIVE_HIGH>;	/* GPIO44, H1 pin 20 */
+		reset-gpios = <&gpio1 13 GPIO_ACTIVE_LOW>;	/* GPIO45, H1 pin 19 */
+		spi-dev = <&spi2>;
+		write-only;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		/* 0.96" IPS 160x80. Layout confirmed on the panel: MADCTL 0x68 (MX|MV|BGR), offset 1/26, NO inversion (INVON
+		 * shows black as white). The controller tops out near 15 MHz.
+		 */
+		st7735s: st7735r@0 {
+			compatible = "sitronix,st7735r";
+			reg = <0>;
+			mipi-max-frequency = <10000000>;
+			mipi-mode = "MIPI_DBI_MODE_SPI_4WIRE";
+			width = <160>;
+			height = <80>;
+			x-offset = <1>;
+			y-offset = <26>;
+			madctl = <0x68>;
+			colmod = <0x05>;
+			frmctr1 = [01 2c 2d];
+			frmctr2 = [01 2c 2d];
+			frmctr3 = [01 2c 2d 01 2c 2d];
+			invctr = <0x07>;
+			pwctr1 = [a2 02 84];
+			pwctr2 = [c5];
+			pwctr3 = [0a 00];
+			pwctr4 = [8a 2a];
+			pwctr5 = [8a ee];
+			vmctr1 = <0x0e>;
+			gamctrp1 = [02 1c 07 12 37 32 29 2d 29 25 2b 39 00 01 03 10];
+			gamctrn1 = [03 1d 07 06 2e 2c 29 2d 2e 2e 37 3f 00 00 02 10];
+			caset = [00 01 00 a0];
+			raset = [00 1a 00 69];
+		};
+	};
+};
+
+&flash0 {
+	reg = <0x0 DT_SIZE_M(16)>;
+	ranges = <0x0 0x0 DT_SIZE_M(16)>;
+};
+
+/* Same WROOM-3 module as the Espressif function coreboard: LDO1 powers the
+ * in-module PSRAM at 1.8 V.
+ */
+&psram0 {
+	size = <DT_SIZE_M(16)>;
+};
+
+&ldo {
+	status = "okay";
+
+	ldo1@1 {
+		regulator-init-microvolt = <1800000>;
+		regulator-boot-on;
+		regulator-always-on;
+	};
+};
+
+&uart0 {
+	current-speed = <115200>;
+	pinctrl-0 = <&uart0_default>;
+	pinctrl-names = "default";
+	status = "okay";
+};
+
+&uart1 {
+	current-speed = <9600>;
+	pinctrl-0 = <&uart1_default>;
+	pinctrl-names = "default";
+	status = "okay";
+
+	modbus0: modbus0 {
+		compatible = "zephyr,modbus-serial";
+		de-gpios = <&gpio0 2 (GPIO_ACTIVE_HIGH | GPIO_PULL_DOWN)>;
+		status = "okay";
+	};
+};
+
+&uart2 {
+	current-speed = <115200>;
+	pinctrl-0 = <&uart2_default>;
+	pinctrl-names = "default";
+	status = "okay";
+};
+
+&i2c0 {
+	/* The Linux BSP and Arduino use 10 kHz; the Zephyr ESP32 driver accepts
+	 * only 100 kHz, 400 kHz and 1 MHz. PCF8563 is rated to 400 kHz.
+	 */
+	clock-frequency = <I2C_BITRATE_STANDARD>;
+	pinctrl-0 = <&i2c0_default>;
+	pinctrl-names = "default";
+	status = "okay";
+
+	pcf8563: rtc@51 {
+		compatible = "nxp,pcf8563";
+		reg = <0x51>;
+		status = "okay";
+	};
+};
+
+&twai0 {
+	pinctrl-0 = <&twai0_default>;
+	pinctrl-names = "default";
+	phys = <&can_phy>;
+	status = "okay";
+};
+
+&rmt {
+	pinctrl-0 = <&rmt_default>;
+	pinctrl-names = "default";
+	status = "okay";
+};
+
+&spi2 {
+	#address-cells = <1>;
+	#size-cells = <0>;
+	pinctrl-0 = <&spim2_default>;
+	pinctrl-names = "default";
+	cs-gpios = <&gpio1 11 GPIO_ACTIVE_LOW>;	/* GPIO43, H1 pin 17 */
+	status = "okay";
+};
+
+/* SD slot in SPI mode on SPI3 through the GPIO matrix: CMD (GPIO25) rests low
+ * on this board, which breaks native SD mode, but in SPI mode the host drives
+ * it as MOSI. CS (GPIO23, card DAT3) is a GPIO so it stays asserted across a
+ * whole command. Do not touch the SDMMC phase register (0x205870C4, values
+ * 5-7 hang it) or the 1.8 V bit (0x20342074).
+ */
+&spi3 {
+	#address-cells = <1>;
+	#size-cells = <0>;
+	pinctrl-0 = <&spim3_default>;
+	pinctrl-names = "default";
+	cs-gpios = <&gpio0 23 GPIO_ACTIVE_LOW>;
+	status = "okay";
+
+	sdhc0: sdhc@0 {
+		compatible = "zephyr,sdhc-spi-slot";
+		reg = <0>;
+		spi-max-frequency = <20000000>;
+		status = "okay";
+
+		mmc {
+			compatible = "zephyr,sdmmc-disk";
+			disk-name = "SD";
+			status = "okay";
+		};
+	};
+};
+
+&ledc0 {
+	pinctrl-0 = <&ledc0_default>;
+	pinctrl-names = "default";
+	#address-cells = <1>;
+	#size-cells = <0>;
+	status = "okay";
+
+	channel0@0 {
+		reg = <0x0>;
+		timer = <0>;
+	};
+
+	channel1@1 {
+		reg = <0x1>;
+		timer = <1>;
+	};
+};
+
+&adc0 {
+	#address-cells = <1>;
+	#size-cells = <0>;
+	status = "okay";
+
+	channel@0 {
+		reg = <0>;
+		zephyr,gain = "ADC_GAIN_1_4";
+		zephyr,reference = "ADC_REF_INTERNAL";
+		zephyr,acquisition-time = <ADC_ACQ_TIME_DEFAULT>;
+		/* the S31 SAR ADC driver accepts only 17 (SOC_ADC_DIGI_*_BITWIDTH) */
+		zephyr,resolution = <17>;
+	};
+};
+
+&gpio0 {
+	status = "okay";
+	gpio-line-names =
+		"H1-8_I2C_SDA", "H1-7_I2C_SCL", "RS485_DE", "CAN_STB",
+		"CAN_TX", "CAN_RX", "RS485_TX", "RS485_RX",
+		"RMII_TXD0", "RMII_TXD1", "MDC", "MDIO",
+		"RMII_TX_EN", "RMII_REF_CLK", "PHY_RST", "RMII_CRS_DV",
+		"BUZZER", "RGB", "RMII_RXD1", "RMII_RXD0",
+		"SD_D0", "SD_D1", "SD_D2", "SD_D3",
+		"SD_CLK", "SD_CMD", "", "",
+		"", "", "", "";
+};
+
+&gpio1 {
+	status = "okay";
+	gpio-line-names =
+		"", "H1-10_USB_DM", "H1-12_USB_DP", "H1-9_UART_TX",
+		"H1-16_SPI_MOSI", "H1-15_SPI_MISO", "H1-11_UART_RX", "H1-13_LCD_BL",
+		"H1-18_SPI_SCK", "", "H1-14_ADC", "H1-17_LCD_CS",
+		"H1-20_LCD_DC", "H1-19_LCD_RST", "H1-26_CAM_D0", "H1-25_CAM_D1",
+		"H1-28_CAM_D2", "H1-27_CAM_D3", "H1-30_CAM_D4", "H1-29_CAM_D5",
+		"H1-32_CAM_D6", "H1-31_CAM_D7", "H1-34_CAM_PCLK", "H1-33_CAM_XCLK",
+		"H1-36_CAM_VSYNC", "H1-35_CAM_HREF", "UART0_TX", "UART0_RX",
+		"H1-40_BOOT", "", "", "";
+};
+
+/*
+ * EMAC in RMII mode: TXD0 8, TXD1 9, TX_EN 12 (IO_MUX), REF_CLK 13 and
+ * CRS_DV 15, RXD1 18, RXD0 19 (CNNT dedicated pads; the driver sets
+ * GMAC DED_SEL, which the RGB LED on GPIO17 tolerates through RMT).
+ * The 50 MHz reference comes from an oscillator that also feeds the PHY, so
+ * REF_CLK is an input and there is no ref-clk-output-gpios.
+ */
+&eth {
+	phy-connection-type = "rmii";
+	phy-handle = <&phy>;
+	pinctrl-0 = <&rmii_default>;
+	pinctrl-names = "default";
+	status = "okay";
+};
+
+&mdio {
+	pinctrl-0 = <&mdio_default>;
+	pinctrl-names = "default";
+	status = "okay";
+
+	/* RTL8201F, 10/100 only; reset timing as in the Linux BSP DTS */
+	phy: ethernet-phy@1 {
+		compatible = "ethernet-phy";
+		reg = <1>;
+		reset-gpios = <&gpio0 14 GPIO_ACTIVE_LOW>;
+		reset-assert-us = <100000>;
+		reset-deassert-us = <500000>;
+		default-speeds = "10BASE Half-Duplex", "10BASE Full-Duplex",
+				 "100BASE Half-Duplex", "100BASE Full-Duplex";
+	};
+};
+
+&coretemp {
+	status = "okay";
+};
+
+&wdt0 {
+	status = "okay";
+};
+
+&trng0 {
+	status = "okay";
+};

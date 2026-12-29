@@ -1,0 +1,4 @@
+tests:
+  dmis31.ethernet.dhcp_acquisition:
+    platform_allow: native_sim/native/64
+    tags: [net, dhcpv4, ethernet]

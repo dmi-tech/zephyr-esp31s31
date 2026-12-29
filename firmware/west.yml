@@ -1,0 +1,25 @@
+# DMIS31 (ESP32-S31) workspace. Zephyr upstream main is pinned at the first
+# revision with ESP32-S31 SoC support (soc/espressif/esp32s31, 2026-11-25).
+manifest:
+  version: "1.2"
+
+  remotes:
+    - name: zephyrproject-rtos
+      url-base: https://github.com/zephyrproject-rtos
+
+  projects:
+    - name: zephyr
+      remote: zephyrproject-rtos
+      revision: 467e846b12e6a6c2eb9436ba5e4894ed4d5c4395
+      import:
+        name-allowlist:
+          - hal_espressif
+          - mcuboot
+          - mbedtls
+          - tf-psa-crypto
+          - fatfs
+          - littlefs
+          - lvgl
+
+  self:
+    path: firmware

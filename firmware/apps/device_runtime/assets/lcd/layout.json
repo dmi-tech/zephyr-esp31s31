@@ -1,0 +1,15 @@
+{
+  "ink": "#E4F3F8",
+  "caption_gutter": 12,
+  "compact_gutter": 4,
+  "caption_bottom": 15,
+  "compact_bottom": 2,
+  "content_height": 320,
+  "compact_trim": 14,
+  "compact_height": 100,
+  "face_gap": 4,
+  "compact_gap": 1,
+  "default_scale": 1,
+  "audio_hold_ms": 140,
+  "refresh_ms": 20
+}

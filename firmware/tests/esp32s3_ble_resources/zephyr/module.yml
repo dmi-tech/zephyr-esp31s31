@@ -1,0 +1,3 @@
+name: otafleet_ble_resource_probe
+build:
+  cmake: .

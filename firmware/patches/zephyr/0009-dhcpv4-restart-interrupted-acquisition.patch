@@ -1,0 +1,52 @@
+DMIS31: restart interrupted acquisition on the next link.
+
+--- a/subsys/net/lib/dhcpv4/dhcpv4.c
++++ b/subsys/net/lib/dhcpv4/dhcpv4.c
+@@ -408,11 +408,11 @@
+ 		     net_htons(DHCPV4_MSG_UNICAST) : net_htons(DHCPV4_MSG_BROADCAST);
+ 
+ #if defined(CONFIG_DMIS31_DHCP_RETRY)
+-	/* Keep unicast reception enabled for servers that ignore the broadcast
+-	 * bit. Ask for broadcast replies only while acquiring an address.
++	/* Discover counts before sending, REQUEST counts the current send.
++	 * Alternate reply delivery without changing the request destination.
+ 	 */
+-	if (!ciaddr &&
+-	    ((type == NET_DHCPV4_MSG_TYPE_DISCOVER && iface->config.dhcpv4.attempts != 0U) ||
++	if (!ciaddr && (iface->config.dhcpv4.attempts & 1U) != 0U &&
++	    (type == NET_DHCPV4_MSG_TYPE_DISCOVER ||
+ 	     (type == NET_DHCPV4_MSG_TYPE_REQUEST &&
+ 	      iface->config.dhcpv4.state == NET_DHCPV4_REQUESTING))) {
+ 		msg->flags = net_htons(DHCPV4_MSG_BROADCAST);
+@@ -1171,6 +1171,14 @@
+ 	case NET_DHCPV4_INIT:
+ 		return dhcpv4_restart_with_discover(iface);
+ 	case NET_DHCPV4_SELECTING:
++#ifdef CONFIG_DMIS31_DHCP_RETRY
++		/* At saturation start a fresh exchange instead of getting stuck
++		 * on the same delivery mode indefinitely.
++		 */
++		if (iface->config.dhcpv4.attempts == UINT8_MAX) {
++			return dhcpv4_restart_with_discover(iface);
++		}
++#endif
+ 		/* Failed to get OFFER message, send DISCOVER again */
+ 		return dhcpv4_send_discover(iface);
+ 	case NET_DHCPV4_INIT_REBOOT:
+@@ -2290,6 +2298,16 @@
+ 	if (dhcpv4_take_events(iface, DHCPV4_EVENT_IF_DOWN) != 0U) {
+ 		NET_DBG("Interface %p going down", iface);
+ 
++#ifdef CONFIG_DMIS31_DHCP_RETRY
++		/* Never resume an unanswered exchange across a lost carrier.
++		 * INIT lets the ordinary timeout path discard the old offer,
++		 * reset backoff and choose a new transaction on the next link.
++		 */
++		if (iface->config.dhcpv4.state == NET_DHCPV4_SELECTING ||
++		    iface->config.dhcpv4.state == NET_DHCPV4_REQUESTING) {
++			iface->config.dhcpv4.state = NET_DHCPV4_INIT;
++		}
++#endif
+ 		if (dhcpv4_has_bound_addr(iface)) {
+ 			iface->config.dhcpv4.attempts = 0U;
+ 

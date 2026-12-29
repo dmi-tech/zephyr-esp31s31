@@ -1,0 +1,9 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Dedicated HS OTG port only. GPIO33/34 remain assigned to the codec. */
+zephyr_udc0: &usb_otg {
+    status = "okay";
+    s31_trace: cdc_acm_uart0 {
+        compatible = "zephyr,cdc-acm-uart";
+        label = "S31 diagnostics";
+    };
+};

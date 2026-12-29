@@ -1,0 +1,19 @@
+{
+  "schema_version": 3,
+  "default_site": "public",
+  "console_host": "ota.dmi.io.vn",
+  "sites": {
+    "public": {
+      "control_host": "ota-gateway.dmi.com.vn",
+      "artifact_host": "fw.dmi.io.vn",
+      "control_relay_host": "fw.dmi.io.vn",
+      "time_host": "time.cloudflare.com"
+    },
+    "private": {
+      "control_host": "ota-gateway.dmi.com.vn",
+      "artifact_host": "fw.dmi.com.vn",
+      "control_relay_host": "",
+      "time_host": "time.cloudflare.com"
+    }
+  }
+}

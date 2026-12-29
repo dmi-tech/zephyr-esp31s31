@@ -1,0 +1,13 @@
+# DMIS31 board defaults
+# SPDX-License-Identifier: Apache-2.0
+
+if BOARD_DMIS31_ESP32S31_HPCORE
+
+# EMAC + RTL8201F on board (as on the reference coreboard in PR #127887)
+configdefault ETH_DRIVER
+	default y
+
+configdefault MDIO
+	default y if ETH_DRIVER
+
+endif # BOARD_DMIS31_ESP32S31_HPCORE

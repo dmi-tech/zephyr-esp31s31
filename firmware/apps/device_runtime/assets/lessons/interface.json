@@ -1,0 +1,22 @@
+{
+  "cards": ["Thẻ từ", "Flashcards"],
+  "story": ["Kể chuyện", "Story"],
+  "repeat": ["Nhắc lại · Mic", "Repeat · Mic"],
+  "quiz": ["Đố vui", "Quiz"],
+  "scan": ["Quét thẻ", "Scan card"],
+  "generate": ["Truyện AI", "AI story"],
+  "chat_cc": ["Phụ đề thoại", "Chat captions"],
+  "lesson_cc": ["Phụ đề bài học", "Lesson captions"],
+  "size_cc": ["Cỡ phụ đề", "Caption size"],
+  "exit": ["Thoát", "Exit"],
+  "next": ["Bấm để đổi", "Tap for next"],
+  "choose": ["Giữ để chọn", "Hold to select"],
+  "listen": ["Đang nghe", "Listening"],
+  "heard": ["Đã nghe tiếng", "Voice detected"],
+  "quiet": ["Chưa nghe rõ", "No voice heard"],
+  "correct": ["Chính xác!", "Correct!"],
+  "retry": ["Thử lại nhé", "Try again"],
+  "failed": ["Chưa dùng được", "Unavailable"],
+  "readonly": ["Không thể lưu", "Cannot save"],
+  "reading": ["Đang tạo truyện", "Writing a story"]
+}

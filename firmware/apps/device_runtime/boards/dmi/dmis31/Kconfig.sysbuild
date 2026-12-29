@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Simple boot: the application image sits at 0x2000 (the slot the Linux BSP
+# uses for its SPL). MCUboot/OTA is not used yet.
+choice BOOTLOADER
+	default BOOTLOADER_NONE
+endchoice

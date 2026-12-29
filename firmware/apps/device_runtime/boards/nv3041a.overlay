@@ -1,0 +1,71 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/*
+ * The face on the 4.3" 480x272 NV3041A QSPI panel instead of the 3.97"
+ * ST7796S (images dmis31-display-qspi, dmis31-display-talk-qspi). Applied
+ * after app.overlay. Build check only until the panel arrives.
+ *
+ * QSPI pins as planned for the robot (apps/dmis31_robot/lcd43.overlay):
+ *
+ *   H1 16 GPIO36  D0      H1 18 GPIO40  SCK
+ *   H1 15 GPIO37  D1      H1 17 GPIO43  CS
+ *   H1  9 GPIO35  D2      H1 19 GPIO45  RST
+ *   H1 11 GPIO38  D3      H1 13 GPIO39  backlight PWM
+ *
+ * D1 and D3 take the pins of the amplifier EN (GPIO37) and of the ST7796S
+ * touch reset (GPIO38), so here (PROPOSED, to confirm when the panel comes):
+ * - the NS4150B EN moves to H1 26 (GPIO46, free: planned for the camera);
+ * - no touch panel (the 4.3" module's touch controller is not known yet).
+ */
+#include <zephyr/dt-bindings/gpio/gpio.h>
+#include <zephyr/dt-bindings/pinctrl/esp32s31-pinctrl.h>
+
+/ {
+	chosen {
+		zephyr,display = &lcd43;
+		/delete-property/ zephyr,touch;
+	};
+
+	zephyr,user {
+		spk-en-gpios = <&gpio1 14 GPIO_ACTIVE_HIGH>;	/* GPIO46, H1 pin 26 */
+	};
+};
+
+&{/mipi_dbi} {
+	status = "disabled";
+};
+
+&panel {
+	status = "disabled";	/* the ST7796S of app.overlay */
+};
+
+&ft6336 {
+	status = "disabled";
+};
+
+&pinctrl {
+	spim2_quad: spim2_quad {
+		group1 {
+			pinmux = <ESP32_PINMUX(36, ESP_FSPID_IN, ESP_FSPID_OUT)>,
+				 <ESP32_PINMUX(37, ESP_FSPIQ_IN, ESP_FSPIQ_OUT)>,
+				 <ESP32_PINMUX(35, ESP_FSPIWP_IN, ESP_FSPIWP_OUT)>,
+				 <ESP32_PINMUX(38, ESP_FSPIHD_IN, ESP_FSPIHD_OUT)>,
+				 <SPIM2_SCLK_GPIO40>;
+			output-enable;
+		};
+	};
+};
+
+&spi2 {
+	pinctrl-0 = <&spim2_quad>;
+	half-duplex;
+
+	lcd43: nv3041a@0 {
+		compatible = "dmi,nv3041a";
+		reg = <0>;
+		spi-max-frequency = <40000000>;
+		width = <480>;
+		height = <272>;
+		reset-gpios = <&gpio1 13 GPIO_ACTIVE_LOW>;	/* GPIO45, H1 pin 19 */
+		madctl = <0x00>;
+	};
+};

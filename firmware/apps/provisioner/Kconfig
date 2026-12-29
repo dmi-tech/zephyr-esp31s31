@@ -1,0 +1,13 @@
+mainmenu "OTAFleet MCU Provisioner"
+
+source "Kconfig.zephyr"
+
+config OTAFLEET_OTA_WATCHDOG_TIMEOUT_MS
+	int "Factory provisioning watchdog timeout in milliseconds"
+	range 25000 120000
+	default 90000 if SOC_SERIES_ESP32S3
+	default 25000
+	help
+	  Bound a stalled factory provisioning operation with the same hardware
+	  watchdog policy used by the production agent. ESP32-S3 retains the longer
+	  startup allowance required by its radio and external PSRAM.

@@ -1,0 +1,124 @@
+find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
+if(DEFINED OTAFLEET_RELEASE_VERSION)
+  math(EXPR release_code "(${release_major} << 24) + (${release_minor} << 16) + (${release_patch} << 8)" OUTPUT_FORMAT HEXADECIMAL)
+  math(EXPR release_number "(${release_major} << 16) + (${release_minor} << 8) + ${release_patch}" OUTPUT_FORMAT HEXADECIMAL)
+  # Zephyr's app_version_h build command explicitly reads the source VERSION,
+  # independent of configure-time VERSION_FILE. Use its supported header
+  # customization property to replace every release-related macro together.
+  set(release_header "${ZEPHYR_BINARY_DIR}/include/generated/zephyr/otafleet_release_version.h")
+  file(MAKE_DIRECTORY "${ZEPHYR_BINARY_DIR}/include/generated/zephyr")
+  file(WRITE "${release_header}"
+    "#undef APPVERSION\n#define APPVERSION ${release_code}\n#undef APP_VERSION_NUMBER\n#define APP_VERSION_NUMBER ${release_number}\n#undef APP_VERSION_MAJOR\n#define APP_VERSION_MAJOR ${release_major}\n#undef APP_VERSION_MINOR\n#define APP_VERSION_MINOR ${release_minor}\n#undef APP_PATCHLEVEL\n#define APP_PATCHLEVEL ${release_patch}\n#undef APP_TWEAK\n#define APP_TWEAK 0\n#undef APP_EXTRAVERSION\n#define APP_EXTRAVERSION\n#undef APP_VERSION_STRING\n#define APP_VERSION_STRING \"${OTAFLEET_RELEASE_VERSION}\"\n#undef APP_VERSION_EXTENDED_STRING\n#define APP_VERSION_EXTENDED_STRING \"${OTAFLEET_RELEASE_VERSION}+0\"\n#undef APP_VERSION_TWEAK_STRING\n#define APP_VERSION_TWEAK_STRING \"${OTAFLEET_RELEASE_VERSION}+0\"\n")
+  # This pinned Zephyr command escapes spaces inside the customization value;
+  # the valid no-space include avoids inserting a literal backslash in C.
+  set_property(TARGET app_version_h PROPERTY APP_VERSION_CUSTOMIZATION
+    "#include<zephyr/otafleet_release_version.h>")
+  set_property(TARGET app_version_h APPEND PROPERTY APP_VERSION_DEPENDS "${release_header}")
+endif()
+project(otafleet_device_runtime)
+
+set(OTAFLEET_FIRMWARE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../..")
+
+include(${OTAFLEET_FIRMWARE_ROOT}/apps/ota/core/core.cmake)
+otafleet_ota_core(app)
+include(${OTAFLEET_FIRMWARE_ROOT}/apps/ota/transport/module.cmake)
+otafleet_ota_transport(app)
+include(${OTAFLEET_FIRMWARE_ROOT}/apps/ota/provisioning/module.cmake)
+otafleet_ota_provisioning_runtime(app)
+include(${OTAFLEET_FIRMWARE_ROOT}/apps/ota/integration/module.cmake)
+otafleet_ota_integration(app)
+include(${OTAFLEET_FIRMWARE_ROOT}/apps/ota/core/watchdog.cmake)
+otafleet_ota_watchdog(app)
+include(${OTAFLEET_FIRMWARE_ROOT}/apps/ota/core/recovery.cmake)
+otafleet_ota_recovery_policy(app)
+
+set(MCUBOOT_FIAT_DIR ${ZEPHYR_MCUBOOT_MODULE_DIR}/ext/fiat)
+set(MCUBOOT_TINYCRYPT_DIR ${ZEPHYR_MCUBOOT_MODULE_DIR}/ext/tinycrypt/lib)
+set(MCUBOOT_TINYCRYPT_SHA512_DIR
+    ${ZEPHYR_MCUBOOT_MODULE_DIR}/ext/tinycrypt-sha512/lib)
+
+target_include_directories(app PRIVATE include)
+target_include_directories(app PRIVATE
+  ${ZEPHYR_MCUBOOT_MODULE_DIR}/boot/bootutil/include
+  ${ZEPHYR_MCUBOOT_MODULE_DIR}/boot/zephyr/include
+  ${MCUBOOT_FIAT_DIR}/include
+  ${MCUBOOT_TINYCRYPT_DIR}/include
+  ${MCUBOOT_TINYCRYPT_SHA512_DIR}/include
+)
+target_sources(app PRIVATE
+  src/main.c
+  src/profile/profile_runtime.c
+  src/profile/profile_health_policy.c
+  src/rollback/ota_crash_rollback.c
+  src/boot/ota_boot_policy.c
+  src/image/ota_image_identity.c
+  src/image/ota_image_fingerprint.c
+  src/image/ota_image_fingerprint_flash.c
+  src/boot/ota_multicore_boot.c
+  src/recovery/ota_recovery.c
+  src/rollback/ota_rollback_flash.c
+  src/rollback/ota_rollback_journal.c
+  src/rollback/ota_rollback_runtime.c
+  src/boot/ota_test_boot_deadline.c
+  ${MCUBOOT_FIAT_DIR}/src/curve25519.c
+  ${MCUBOOT_TINYCRYPT_DIR}/source/utils.c
+  ${MCUBOOT_TINYCRYPT_SHA512_DIR}/source/sha512.c
+)
+
+target_sources_ifdef(CONFIG_OTAFLEET_WIFI_RUNTIME_CONFIG app PRIVATE
+  src/network/ota_wifi_config.c
+  src/network/ota_wifi_runtime.c
+)
+target_sources_ifdef(CONFIG_OTAFLEET_WIFI_CONFIG_MCUMGR app PRIVATE
+  src/network/ota_wifi_mgmt.c
+)
+target_sources_ifdef(CONFIG_OTAFLEET_WIFI_REMOTE_CONFIG app PRIVATE
+  src/network/ota_wifi_remote.c
+)
+
+if(CONFIG_OTAFLEET_WIFI_SOFTAP_SETUP)
+  generate_inc_file_for_target(app
+    ${OTAFLEET_FIRMWARE_ROOT}/apps/web_browser/wifi-setup/index.html
+    ${ZEPHYR_BINARY_DIR}/include/generated/wifi_setup_page.inc)
+  target_include_directories(app PRIVATE ${ZEPHYR_BINARY_DIR}/include/generated)
+  target_sources(app PRIVATE src/network/ota_wifi_setup.c src/network/ota_wifi_setup_policy.c)
+endif()
+
+if(CONFIG_OTAFLEET_WEB_DASHBOARD)
+  set(OTAFLEET_TELEMETRY_ROOT_DIR "${OTAFLEET_FIRMWARE_ROOT}")
+  add_subdirectory(${OTAFLEET_FIRMWARE_ROOT}/apps/web_fw
+                   ${CMAKE_CURRENT_BINARY_DIR}/web_dashboard)
+  target_sources(app PRIVATE src/application/dashboard_wifi_adapter.c src/application/dashboard_application.c)
+  target_compile_definitions(app PRIVATE OTAFLEET_EXTERNAL_APPLICATION=1)
+endif()
+
+# Product applications are injected explicitly by the build pipeline.  The
+# OTA agent remains unchanged, while a customer workload can implement
+# the weak otafleet_business_application_start() hook without forking it.
+if(DEFINED OTAFLEET_APPLICATION_SOURCE AND
+   NOT "${OTAFLEET_APPLICATION_SOURCE}" STREQUAL "")
+  if(CONFIG_OTAFLEET_WEB_DASHBOARD)
+    message(FATAL_ERROR
+      "OTAFLEET_APPLICATION_SOURCE cannot replace an in-tree product application")
+  endif()
+  if(NOT IS_ABSOLUTE "${OTAFLEET_APPLICATION_SOURCE}" OR
+     NOT EXISTS "${OTAFLEET_APPLICATION_SOURCE}")
+    message(FATAL_ERROR "OTAFLEET_APPLICATION_SOURCE must be an existing absolute path")
+  endif()
+  file(READ "${OTAFLEET_APPLICATION_SOURCE}" OTAFLEET_APPLICATION_TEXT)
+  string(FIND "${OTAFLEET_APPLICATION_TEXT}"
+    "otafleet_business_application_start" OTAFLEET_START_HOOK)
+  string(FIND "${OTAFLEET_APPLICATION_TEXT}"
+    "otafleet_business_application_is_healthy" OTAFLEET_HEALTH_HOOK)
+  string(FIND "${OTAFLEET_APPLICATION_TEXT}"
+    "otafleet_business_application_health_vote_available"
+    OTAFLEET_HEALTH_AVAILABILITY_HOOK)
+  if(OTAFLEET_START_HOOK EQUAL -1 OR
+     OTAFLEET_HEALTH_HOOK EQUAL -1 OR
+     OTAFLEET_HEALTH_AVAILABILITY_HOOK EQUAL -1)
+    message(FATAL_ERROR
+      "Injected product applications must provide start, availability, and health hooks")
+  endif()
+  target_compile_definitions(app PRIVATE OTAFLEET_EXTERNAL_APPLICATION=1)
+  target_sources(app PRIVATE "${OTAFLEET_APPLICATION_SOURCE}")
+endif()

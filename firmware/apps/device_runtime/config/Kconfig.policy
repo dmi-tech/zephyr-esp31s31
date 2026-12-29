@@ -1,0 +1,465 @@
+# SPDX-License-Identifier: Apache-2.0
+menu "Robot link and interaction policy"
+
+config DMIS31_LAN_POLL_MS
+    int "Ethernet probe sampling period in milliseconds"
+    range 50 1000
+    default 200
+
+config DMIS31_LAN_LOSSES
+    int "100BASE-T link losses before negotiation retry"
+    range 1 32
+    default 2
+
+config DMIS31_LAN_RECOVERY_MS
+    int "Time to recover a link at 10 Mbit/s"
+    range 1000 180000
+    default 20000
+
+if DMIS31_RMII_RECOVERY
+
+config DMIS31_RMII_WINDOW_MS
+    int "Minimum RX observation window in ms"
+    range 1000 10000
+    default 2500
+
+config DMIS31_RMII_SAMPLES
+    int "Frames required to qualify a receive window"
+    range 4 256
+    default 16
+
+config DMIS31_RMII_LIMIT_MS
+    int "Maximum recovery interval from boot in ms"
+    range 15000 240000
+    default 90000
+
+endif
+
+config DMIS31_STATUS_LABEL
+    string "Short device label on local diagnostics"
+    default BOARD
+
+config DMIS31_LESSON_HOLD_MS
+    int "Button hold before entering the offline lesson in ms"
+    range 1600 9000
+    default 3000
+
+config DMIS31_EXTENDED_HOLD_MS
+    int "Hold for wake setup or signed update in ms"
+    range 4000 15000
+    default 5000
+
+config DMIS31_CONTROL_POLL_MS
+    int "Button and reconnect polling interval in ms"
+    range 10 100
+    default 50
+
+config DMIS31_STATUS_MS
+    int "Connection result display duration in ms"
+    range 100 10000
+    default 2000
+
+config DMIS31_UI_POLL_MS
+    int "Display event loop period in ms"
+    range 5 33
+    default 10
+
+config DMIS31_REPORT_MS
+    int "Private diagnostic report cadence in ms"
+    range 500 10000
+    default 1000
+
+config DMIS31_TEACH_RESULT_MS
+    int "Wake setup result display duration in ms"
+    range 200 5000
+    default 1100
+
+config DMIS31_WAKE_RETRY_MS
+    int "Local wake retry delay in ms"
+    range 50 5000
+    default 500
+
+config DMIS31_WAKE_POLL_MS
+    int "Wait for a local audio capture in ms"
+    range 10 200
+    default 60
+
+config DMIS31_CANCEL_MS
+    int "Maximum wait for the cancel acknowledgement in ms"
+    range 100 10000
+    default 1000
+
+config DMIS31_CANCEL_POLL_MS
+    int "Cancel response read interval in ms"
+    range 1 100
+    default 20
+
+config DMIS31_PONG_MS
+    int "WebSocket PONG send deadline in ms"
+    range 50 5000
+    default 500
+
+config DMIS31_VAD_LEVEL
+    int "Mean absolute PCM level for speech"
+    range 1 32767
+    default 320
+
+config DMIS31_VAD_VOICED
+    int "Voiced frames to accept speech"
+    range 1 12
+    default 5
+
+config DMIS31_VAD_QUIET
+    int "Consecutive quiet frames to end speech"
+    range 1 150
+    default 38
+
+config DMIS31_VAD_NO_SPEECH
+    int "Initial frames to wait for speech"
+    range 12 600
+    default 250
+
+config DMIS31_VAD_BARGE_GUARD
+    int "Frames before testing for barge-in"
+    range 1 100
+    default 10
+
+config DMIS31_VAD_BARGE_LEVEL
+    int "Additional mean input level above the playback reference"
+    range 1 32767
+    default 680
+
+config DMIS31_VAD_BARGE_VOICED
+    int "Consecutive loud frames to accept barge-in"
+    range 1 12
+    default 6
+
+config DMIS31_MIC_POLL_MS
+    int "Conversation input queue read interval in ms"
+    range 1 8
+    default 2
+
+config DMIS31_REPLY_POLL_MS
+    int "Conversation socket read interval in ms"
+    range 1 8
+    default 3
+
+config DMIS31_INPUT_FRAMES
+    int "Capture queue capacity in audio periods"
+    range 4 64
+    default 20
+
+config DMIS31_OUTPUT_FRAMES
+    int "Playback queue capacity in audio periods"
+    range 4 32
+    default 12
+
+config DMIS31_SPEAKER_BLOCKS
+    int "I2S output slab capacity in codec blocks"
+    range 5 12
+    default 5
+    help
+      Allow the three priming blocks and at least one two-block period.
+      Size the presentation queue and final drain from the same capacity.
+      This is independent of the network jitter buffer.
+
+config DMIS31_PLAYBACK_FEEDBACK
+    bool "Negotiate bounded Opus streaming with speaker acknowledgements"
+    depends on DMIS31_TURN_AUDIO
+    help
+      Advertise this build's playback queue on a voice connection only.
+      A matching reply enables timed, multi-part playback. An older server
+      keeps the existing caption-only protocol. No microphone policy changes.
+
+config DMIS31_PLAYBACK_ACK_FRAMES
+    int "Maximum number of consumed frames before a progress update"
+    range 1 16
+    default 16
+    help
+      The actual interval never exceeds half of the negotiated window.
+      Use a shorter interval to preserve room for round-trip jitter.
+
+config DMIS31_PLAYBACK_PREROLL
+    int "Queued reply frames before starting the speaker"
+    depends on DMIS31_TURN_AUDIO
+    range 1 DMIS31_OUTPUT_FRAMES
+    default 1
+    help
+      Absorb bursts before starting TX. DONE always releases short replies.
+      The caption and pose timeline starts when speech leaves the queue.
+
+config DMIS31_AUDIO_THREAD_PRIORITY
+    int "Audio transfer thread priority"
+    range 0 NUM_PREEMPT_PRIORITIES
+    default 3
+
+config DMIS31_SESSION_THREAD_PRIORITY
+    int "Voice session thread priority"
+    range 0 NUM_PREEMPT_PRIORITIES
+    default 6
+
+config DMIS31_OFFLINE_VOLUME
+    int "Speaker level before provisioning in percent"
+    range 0 100
+    default 40
+
+config DMIS31_OFFLINE_IDLE
+    int "Unpaired idle face selection"
+    range 1 64
+    default 1
+
+config DMIS31_TRIAL_TIMEOUT_MS
+    depends on BOOTLOADER_MCUBOOT
+    int "Signed trial boot confirmation deadline in ms"
+    range 30000 300000
+    default 120000
+
+config DMIS31_HANDSHAKE_MS
+    int "Socket handshake and initial server message timeout in ms"
+    range 1000 60000
+    default 6000
+
+config DMIS31_SEND_MS
+    int "WebSocket send deadline in ms"
+    range 100 10000
+    default 1000
+
+config DMIS31_UPLINK_FRAMES
+    int "Maximum Opus messages per TLS write"
+    depends on DMIS31_TURN_AUDIO && CSPRNG_ENABLED
+    range 1 5
+    default 1
+    help
+      One keeps the Zephyr single-message path. Larger values amortize TLS
+      and TCP overhead without changing the receiver, codec or wire format.
+      Flush at END, the frame limit or one batch period, whichever comes first.
+
+config DMIS31_FIRST_RETRY_MS
+    int "First session retry delay in ms"
+    range 100 10000
+    default 500
+
+config DMIS31_MAX_RETRY_MS
+    int "Session retry delay ceiling in ms"
+    range 100 60000
+    default 8000
+
+config DMIS31_AUDIO_STALL_MS
+    int "Maximum gap in a spoken response in ms"
+    range 1000 120000
+    default 30000
+
+config DMIS31_LISTEN_TONE_HZ
+    int "Listening cue frequency in Hz"
+    range 200 3000
+    default 880
+
+config DMIS31_LISTEN_TONE_MS
+    int "Listening cue duration in ms"
+    range 50 500
+    default 150
+
+config DMIS31_BOOT_TONE_HZ
+    int "Boot cue frequency in Hz"
+    range 200 3000
+    default 440
+
+config DMIS31_BOOT_TONE_MS
+    int "Boot cue duration in ms"
+    range 50 500
+    default 140
+
+config DMIS31_VOLUME_STEP
+    int "Offline volume adjustment in percent"
+    range 1 25
+    default 10
+
+config DMIS31_RX_SECONDS
+    int "Maximum diagnostic uptime in seconds"
+    range 1 300
+    default 300
+
+config DMIS31_RX_PERIOD_MS
+    int "Local receiver sample period in ms"
+    range 1000 60000
+    default 4000
+
+config DMIS31_COUNTER_PORT
+    int "Private LAN counter destination port"
+    range 1024 65535
+    default 18794
+
+config DMIS31_COUNTER_UPTIME_S
+    int "Private LAN counter maximum runtime from boot in seconds"
+    range 1 600
+    default 600
+
+config DMIS31_COUNTER_WINDOW_S
+    int "Private LAN counter validity window before expiry in seconds"
+    range 1 1200
+    default 1200
+
+config DMIS31_SNAP_FIRST_S
+    int "First offline sample after boot in seconds"
+    range 1 300
+    default 2
+
+config DMIS31_SNAP_INTERVAL_S
+    int "Offline sample interval in seconds"
+    range 1 120
+    default 15
+
+config DMIS31_SNAP_COUNT
+    int "Maximum number of offline samples"
+    range 1 15
+    default 6
+
+config DMIS31_TEACH_MS
+    int "Wake training window in ms"
+    range 1000 180000
+    default 30000
+
+config DMIS31_TEACH_REJECTIONS
+    int "Rejected utterances before repeating"
+    range 1 32
+    default 3
+
+config DMIS31_VOICE_IDLE_SECONDS
+    int "Maximum time since a user turn before muting"
+    range 1 900
+    default 900
+    help
+      Local upper bound, including time spent waiting for network recovery.
+      A server refusal ends the session immediately.
+
+config DMIS31_VOICE_RETRIES
+    int "Consecutive online retries without a complete reply"
+    range 0 10
+    default 3
+
+config DMIS31_NO_SPEECH_RETRIES
+    int "New speech onsets allowed after an empty recognized turn"
+    depends on DMIS31_TURN_AUDIO
+    range 0 3
+    default 0
+    help
+      Reuse the authenticated connection until its current listening
+      deadline. Never replay samples or extend the window on silence.
+
+config DMIS31_VOICE_ANSWER_SECONDS
+    int "Maximum time waiting for the first reply"
+    range 1 65
+    default 65
+
+config DMIS31_MIC_RX_ONLY
+    bool "Use the ESP32 driver's RX-only clock during microphone turns"
+    depends on DMIS31_TURN_AUDIO && I2S_ESP32
+    help
+      Keep TX and RX configured. For microphone capture the driver supplies
+      BCLK and WS without a playback DMA stream. Playback and simultaneous
+      playback/capture still use their normal TX queue.
+
+config DMIS31_AUDIO_CHECK
+    bool "One-time signed audio acceptance after a confirmed trial"
+    depends on DMIS31_AUTO_UPDATE && DMIS31_MIC_RX_ONLY
+    help
+      A private per-release plan supplies prompts and one paired target.
+      Synthetic checks never forward captured samples. A separately enabled
+      acoustic plan forwards a bounded mic window after each local marker.
+      No command listener is installed.
+
+if DMIS31_AUDIO_CHECK
+config DMIS31_AUDIO_CHECK_RETRY_POLL_S
+    int "Idle update interval after a failed check while the signed plan is valid"
+    range 60 1800
+    default 120
+
+config DMIS31_AUDIO_CHECK_DISPLAY_MS
+    int "Exclusive software delay limit for a PCM pose or caption (ms)"
+    range 20 1000
+    default 100
+    help
+      On a late render, shorten idle update checks while the private plan
+      is valid. Never repeat the audio test or change the pairing scope.
+
+config DMIS31_AUDIO_CHECK_SECONDS
+    int "Upper bound for automatic test conversation"
+    range 10 90
+    default 50
+
+config DMIS31_CHECK_HZ
+    int "Acoustic test frequency in Hz"
+    range 300 2400
+    default 1000
+
+config DMIS31_CHECK_LEVEL
+    int "Unscaled peak level of the local test tone"
+    range 256 4096
+    default 2048
+
+config DMIS31_CHECK_BLOCKS
+    int "Periods per acoustic measurement window"
+    range 10 30
+    default 24
+
+config DMIS31_CHECK_ATTEMPTS
+    int "Maximum acoustic attempts on transient I2S errors"
+    range 1 3
+    default 2
+endif
+
+config DMIS31_MIC_SETTLE_BLOCKS
+    int "Discarded codec periods before the first frame"
+    range 1 50
+    default 10
+
+config DMIS31_MIC_START_RETRIES
+    int "Retry budget before the first complete microphone frame"
+    range 0 3
+    default 1
+
+config DMIS31_MIC_RETRY_MS
+    int "Delay after resetting a failed microphone stream"
+    range 1 250
+    default 20
+
+config DMIS31_MIC_FILTER_DB
+    int "Optional spectral suppression before the session noise gate"
+    range 0 20
+    default 0
+
+config DMIS31_MIC_GAIN_MAX
+    int "Maximum linear speech boost on a quiet turn-taking microphone"
+    range 1 24
+    default 1
+    help
+      One disables automatic input gain. The last settled block measures
+      the room. Only apply a boost above that baseline, before endpointing.
+      No change to wake, duplex, playback or marked acoustic checks.
+
+config DMIS31_MIC_GAIN_TARGET
+    int "Target mean absolute sample level for near-end speech"
+    range 1 8192
+    default 1200
+
+config DMIS31_MIC_NOISE_RATIO
+    int "Minimum speech to ambient amplitude ratio in tenths"
+    range 11 100
+    default 25
+
+config DMIS31_MIC_GAIN_RISE
+    int "Periods for smoothing an increase in microphone gain"
+    range 1 20
+    default 3
+
+config DMIS31_I2S_RX_MS
+    int "Bound on one codec RX read in milliseconds"
+    range 20 250
+    default 50
+
+config DMIS31_I2S_TX_MS
+    int "Bound on one codec TX write in milliseconds"
+    range 20 250
+    default 100
+
+endmenu

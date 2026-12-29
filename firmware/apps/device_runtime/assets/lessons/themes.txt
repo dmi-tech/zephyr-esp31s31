@@ -1,0 +1,118 @@
+# Theme words of the flashcards: one "<category> <word>" per line.
+# The QR code on a card carries "W:<word>". scripts/gen_robot_prompts.py turns
+# this list into src/prompts.h (story prompt token ids for each word).
+# Categories and their prompt templates are defined in that script.
+
+animal cat
+animal dog
+animal bird
+animal fish
+animal duck
+animal cow
+animal pig
+animal horse
+animal sheep
+animal frog
+animal rabbit
+animal lion
+animal tiger
+animal bear
+animal monkey
+animal elephant
+animal mouse
+animal bee
+animal owl
+animal fox
+animal turtle
+animal butterfly
+animal chicken
+animal puppy
+animal kitten
+animal whale
+animal dinosaur
+animal ant
+animal snail
+animal goat
+animal deer
+
+color red
+color blue
+color green
+color yellow
+color pink
+color purple
+color orange
+color black
+color white
+color brown
+
+number one
+number two
+number three
+number four
+number five
+number six
+number seven
+number eight
+number nine
+number ten
+
+object ball
+object car
+object book
+object hat
+object cake
+object kite
+object boat
+object toy
+object box
+object cup
+object bed
+object house
+object train
+object shoe
+object doll
+object bike
+object drum
+object bag
+object chair
+object balloon
+
+family mom
+family dad
+family sister
+family brother
+family grandma
+family grandpa
+family baby
+family friend
+
+food apple
+food banana
+food cookie
+food milk
+food bread
+food egg
+food carrot
+food candy
+food pizza
+food juice
+food soup
+
+place park
+place school
+place garden
+place beach
+place farm
+place forest
+place zoo
+place river
+
+nature sun
+nature star
+nature moon
+nature rain
+nature snow
+nature sky
+nature tree
+nature flower

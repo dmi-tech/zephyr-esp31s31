@@ -1,0 +1,32 @@
+{
+  "name": "zephyr-telemetry-web",
+  "private": true,
+  "type": "module",
+  "version": "0.0.0",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview",
+    "test:unit": "node --experimental-strip-types --test tests/board-status.test.mjs tests/production-safety.test.mjs tests/read-only-dashboard.test.mjs tests/read-only-views.test.mjs",
+    "test:e2e": "playwright test",
+    "test:hil": "node tests/physical-dashboard.mjs"
+  },
+  "dependencies": {
+    "daisyui": "^2.13.4",
+    "lucide-preact": "^0.525.0",
+    "preact": "^10.5.15",
+    "react-icons": "^5.5.0",
+    "wouter": "^2.12.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.63.0",
+    "@preact/preset-vite": "^2.1.5",
+    "@types/lodash.debounce": "^4.0.6",
+    "autoprefixer": "^10.4.4",
+    "package_name": "^1.0.0",
+    "postcss": "^8.4.12",
+    "tailwindcss": "^3.4.19",
+    "typescript": "^7.0.2",
+    "vite": "^7.2.2"
+  }
+}

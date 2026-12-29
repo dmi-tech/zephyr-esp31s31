@@ -1,0 +1,14 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Isolated camera adapter. H1-26 TX and H1-25 RX replace the original
+ * UART2 pins, reserved by LCD DC and FT6336 reset. No parallel DVP. */
+&pinctrl {
+    uart2_camera: uart2_camera {
+        group1 { pinmux = <UART2_TX_GPIO46>; };
+        group2 { pinmux = <UART2_RX_GPIO47>; bias-pull-up; };
+    };
+};
+&uart2 {
+    current-speed = <921600>;
+    pinctrl-0 = <&uart2_camera>;
+    status = "okay";
+};

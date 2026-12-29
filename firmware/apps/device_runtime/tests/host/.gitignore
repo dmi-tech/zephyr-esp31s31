@@ -1,0 +1,15 @@
+/test_wifi_config
+/test_wifi_runtime
+/test_wifi_setup
+/test_wifi_setup_passphrase
+/test_boot_policy
+/test_capability_state
+/test_crash_rollback
+/test_image_fingerprint
+/test_multicore_boot
+/test_ota_contract
+/test_profile_health_policy
+/test_recovery_vault_policy
+/test_rollback_journal
+/test_test_boot_deadline
+/test_watchdog_policy

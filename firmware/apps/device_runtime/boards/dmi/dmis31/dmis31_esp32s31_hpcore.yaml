@@ -1,0 +1,26 @@
+identifier: dmis31/esp32s31/hpcore
+name: DMIS31 HP Core
+vendor: dmi
+type: mcu
+arch: riscv
+toolchain:
+  - zephyr
+ram: 512
+flash: 16384
+supported:
+  - adc
+  - can
+  - display
+  - netif:eth
+  - entropy
+  - gpio
+  - i2c
+  - led_strip
+  - pinctrl
+  - pwm
+  - rtc
+  - sdhc
+  - sensor
+  - spi
+  - uart
+  - watchdog

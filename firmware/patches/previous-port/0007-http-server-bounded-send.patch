@@ -1,0 +1,114 @@
+diff --git a/subsys/net/lib/http/Kconfig b/subsys/net/lib/http/Kconfig
+index 8ee58a81442..8c430b117de 100644
+--- a/subsys/net/lib/http/Kconfig
++++ b/subsys/net/lib/http/Kconfig
+@@ -53,6 +53,18 @@ menuconfig HTTP_SERVER
+ 
+ if HTTP_SERVER
+ 
++config HTTP_SERVER_SEND_TIMEOUT_MS
++	int "Maximum duration of one HTTP server send operation (ms)"
++	default 0
++	range 0 60000
++	help
++	  When nonzero, send operations use nonblocking sockets with an absolute
++	  deadline and bounded polling. This prevents a slow reader from blocking
++	  the shared server thread indefinitely. The budget covers all partial
++	  writes in one send operation, including interrupted calls. Responses
++	  containing multiple headers or chunks can use multiple operations.
++	  Zero preserves the existing blocking send behavior.
++
+ config ZVFS_EVENTFD_ADD_SIZE_HTTP_SERVER
+ 	int "Number of eventfds needed by the HTTP server"
+ 	default 1
+diff --git a/subsys/net/lib/http/http_server_core.c b/subsys/net/lib/http/http_server_core.c
+index 3b3ef4a5f0d..fe92d9c7906 100644
+--- a/subsys/net/lib/http/http_server_core.c
++++ b/subsys/net/lib/http/http_server_core.c
+@@ -1819,6 +1819,78 @@ void http_server_get_content_type_from_extension(char *url, char *content_type,
+ 
+ int http_server_sendall(struct http_client_ctx *client, const void *buf, size_t len)
+ {
++#if CONFIG_HTTP_SERVER_SEND_TIMEOUT_MS > 0
++	const int64_t deadline = k_uptime_get() + CONFIG_HTTP_SERVER_SEND_TIMEOUT_MS;
++
++	while (len) {
++		if (k_uptime_get() >= deadline) {
++			return -ETIMEDOUT;
++		}
++
++		ssize_t out_len = zsock_send(client->fd, buf, len, ZSOCK_MSG_DONTWAIT);
++
++		if (out_len < 0) {
++			int send_error = errno;
++
++			if (send_error == EINTR) {
++				continue;
++			}
++			if (send_error == ENOBUFS) {
++				/* Native nonblocking TCP may exhaust packet buffers even
++				 * with a writable window. Yield; POLLOUT alone can spin.
++				 */
++				int64_t remaining = deadline - k_uptime_get();
++
++				if (remaining <= 0) {
++					return -ETIMEDOUT;
++				}
++				k_sleep(K_MSEC(remaining < 10 ? remaining : 10));
++				continue;
++			}
++			if (send_error != EAGAIN && send_error != EWOULDBLOCK) {
++				return -send_error;
++			}
++
++			for (;;) {
++				int64_t remaining = deadline - k_uptime_get();
++				struct zsock_pollfd pfd = {
++					.fd = client->fd,
++					.events = ZSOCK_POLLOUT,
++				};
++
++				if (remaining <= 0) {
++					return -ETIMEDOUT;
++				}
++
++				int result = zsock_poll(&pfd, 1, (int)remaining);
++
++				if (result < 0 && errno == EINTR) {
++					continue;
++				}
++				if (result < 0) {
++					return -errno;
++				}
++				if (result == 0) {
++					return -ETIMEDOUT;
++				}
++				if (pfd.revents & (ZSOCK_POLLERR | ZSOCK_POLLHUP | ZSOCK_POLLNVAL)) {
++					return -EPIPE;
++				}
++				if (pfd.revents & ZSOCK_POLLOUT) {
++					break;
++				}
++			}
++			continue;
++		}
++		if (out_len == 0) {
++			return -EPIPE;
++		}
++
++		buf = (const char *)buf + out_len;
++		len -= out_len;
++		http_client_timer_restart(client);
++	}
++#else
+ 	while (len) {
+ 		ssize_t out_len = zsock_send(client->fd, buf, len, 0);
+ 
+@@ -1831,6 +1903,7 @@ int http_server_sendall(struct http_client_ctx *client, const void *buf, size_t
+ 
+ 		http_client_timer_restart(client);
+ 	}
++#endif
+ 
+ 	return 0;
+ }

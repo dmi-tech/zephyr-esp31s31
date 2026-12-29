@@ -1,0 +1,22 @@
+diff --git a/subsys/net/lib/dhcpv4/dhcpv4.c b/subsys/net/lib/dhcpv4/dhcpv4.c
+--- a/subsys/net/lib/dhcpv4/dhcpv4.c
++++ b/subsys/net/lib/dhcpv4/dhcpv4.c
+@@ -380,6 +380,18 @@
+ 	msg->xid   = net_htonl(iface->config.dhcpv4.xid);
+ 	msg->flags = IS_ENABLED(CONFIG_NET_DHCPV4_ACCEPT_UNICAST) ?
+ 		     net_htons(DHCPV4_MSG_UNICAST) : net_htons(DHCPV4_MSG_BROADCAST);
++
++#if defined(CONFIG_DMIS31_DHCP_RETRY)
++	/* Keep unicast reception enabled for servers that ignore the broadcast
++	 * bit. Ask for broadcast replies only while acquiring an address.
++	 */
++	if (!ciaddr &&
++	    ((type == NET_DHCPV4_MSG_TYPE_DISCOVER && iface->config.dhcpv4.attempts != 0U) ||
++	     (type == NET_DHCPV4_MSG_TYPE_REQUEST &&
++	      iface->config.dhcpv4.state == NET_DHCPV4_REQUESTING))) {
++		msg->flags = net_htons(DHCPV4_MSG_BROADCAST);
++	}
++#endif
+ 
+ 	if (ciaddr) {
+ 		/* The ciaddr field was zero'd out above, if we are

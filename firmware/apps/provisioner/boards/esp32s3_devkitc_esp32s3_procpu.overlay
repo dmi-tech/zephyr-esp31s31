@@ -1,0 +1,11 @@
+#include "../../device_runtime/boards/esp32s3_devkitc_esp32s3_procpu_ota_layout.dtsi"
+
+/* The temporary provisioner emits its nonce-bound completion proof on the
+ * same native USB Serial/JTAG port used for factory flashing. The production
+ * agent assigns this port to MCUmgr instead and does not mix logs into SMP.
+ */
+/ {
+	chosen {
+		zephyr,console = &usb_serial;
+	};
+};

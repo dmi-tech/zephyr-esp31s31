@@ -1,0 +1,120 @@
+{
+  "base": {
+    "mux": {
+      "uart0": ["UART0_TX_GPIO58", "UART0_RX_GPIO59"],
+      "uart1": ["UART1_TX_GPIO6", "UART1_RX_GPIO7"],
+      "uart2": ["UART2_TX_GPIO35", "UART2_RX_GPIO38"],
+      "i2c0": ["I2C0_SDA_GPIO0", "I2C0_SCL_GPIO1"],
+      "twai0": ["TWAI0_TX_GPIO4", "TWAI0_RX_GPIO5"],
+      "rmt": ["RMT_OUT0_GPIO17"],
+      "spi2": ["SPIM2_MOSI_GPIO36", "SPIM2_SCLK_GPIO40", "SPIM2_MISO_GPIO37"],
+      "spi3": ["SPIM3_MOSI_GPIO25", "SPIM3_SCLK_GPIO24", "SPIM3_MISO_GPIO20"],
+      "ledc0": ["LEDC_CH0_GPIO39", "LEDC_CH1_GPIO16"],
+      "mdio": ["SMI_MDC_GPIO10", "SMI_MDIO_GPIO11"],
+      "eth": ["RMII_CLK_GPIO13", "RMII_TX_EN_GPIO12", "RMII_TXD0_GPIO8", "RMII_TXD1_GPIO9", "RMII_CRS_DV_GPIO15", "RMII_RXD0_GPIO19", "RMII_RXD1_GPIO18"]
+    },
+    "pins": {
+      "can_phy.standby-gpios": [3, 0],
+      "modbus0.de-gpios": [2, 32],
+      "spi2.cs-gpios": [43, 1],
+      "spi3.cs-gpios": [23, 1],
+      "/mipi_dbi.dc-gpios": [44, 0],
+      "/mipi_dbi.reset-gpios": [45, 1],
+      "phy.reset-gpios": [14, 1]
+    },
+    "bus": {
+      "phy": ["mdio", 1],
+      "pcf8563": ["i2c0", 81],
+      "sdhc0": ["spi3", 0],
+      "modbus0": ["uart1", null]
+    },
+    "connections": {
+      "lcd_backlight.pwms": ["ledc0", 0],
+      "buzzer.pwms": ["ledc0", 1],
+      "led_strip.pulse-ios": ["rmt", 0],
+      "twai0.phys": ["can_phy", null]
+    }
+  },
+  "features": {
+    "wifi": {
+      "mux": {
+        "eth": null,
+        "mdio": null
+      },
+      "pins": {
+        "phy.reset-gpios": null
+      },
+      "bus": {
+        "phy": null
+      }
+    },
+    "panel": {
+      "mux": {
+        "uart2": null,
+        "spi2": ["SPIM2_MOSI_GPIO36", "SPIM2_SCLK_GPIO40"]
+      },
+      "pins": {
+        "/mipi_dbi.dc-gpios": [35, 0]
+      }
+    },
+    "amplifier": {
+      "pins": {
+        "/zephyr,user.spk-en-gpios": [37, 0]
+      }
+    },
+    "touch": {
+      "pins": {
+        "ft6336.reset-gpios": [38, 1]
+      },
+      "bus": {
+        "ft6336": ["i2c0", 56]
+      }
+    },
+    "audio": {
+      "mux": {
+        "i2s0": ["I2S0_O_BCK_GPIO44", "I2S0_O_WS_GPIO42", "I2S0_O_SD_GPIO34", "I2S0_I_SD_GPIO33"]
+      },
+      "pins": {
+        "/zephyr,user.talk-gpios": [60, 17]
+      },
+      "bus": {
+        "es8311": ["i2c0", 24],
+        "fuel_gauge": ["i2c0", 54]
+      }
+    },
+    "button": {
+      "pins": {
+        "/zephyr,user.talk-gpios": [61, 17]
+      }
+    },
+    "edge": {
+      "mux": {
+        "uart2": ["UART2_TX_GPIO46", "UART2_RX_GPIO47"]
+      }
+    },
+    "mini": {
+      "mux": {
+        "i2s0": ["I2S0_O_BCK_GPIO35", "I2S0_O_WS_GPIO42", "I2S0_O_SD_GPIO34", "I2S0_I_SD_GPIO33"]
+      },
+      "pins": {
+        "/mipi_dbi.dc-gpios": [44, 0]
+      }
+    },
+    "qspi": {
+      "mux": {
+        "spi2": ["FSPID_GPIO36", "FSPIQ_GPIO37", "FSPIWP_GPIO35", "FSPIHD_GPIO38", "SPIM2_SCLK_GPIO40"]
+      },
+      "pins": {
+        "/mipi_dbi.dc-gpios": null,
+        "/mipi_dbi.reset-gpios": null,
+        "lcd43.reset-gpios": [45, 1],
+        "/zephyr,user.spk-en-gpios": [46, 0]
+      }
+    },
+    "qspi-touch": {
+      "pins": {
+        "ft6336.reset-gpios": [47, 1]
+      }
+    }
+  }
+}

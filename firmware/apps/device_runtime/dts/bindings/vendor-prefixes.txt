@@ -1,0 +1,2 @@
+# Vendor prefixes of the bindings in this module (see zephyr/dts/bindings/vendor-prefixes.txt)
+dmi	DMI (DMIS31 board)

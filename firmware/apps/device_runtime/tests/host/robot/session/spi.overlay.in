@@ -1,0 +1,31 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Only pin routing is virtual. Use the S31 display node verbatim. */
+#include <zephyr/dt-bindings/pwm/pwm.h>
+/ {
+    chosen {
+        zephyr,display = &panel;
+        /delete-property/ zephyr,touch;
+    };
+    zephyr,user { dmi-boot-talk = <1>; };
+    test_pwm: pwm {
+        compatible = "zephyr,fake-pwm";
+        #pwm-cells = <2>;
+        frequency = <1000000>;
+    };
+    lights {
+        compatible = "pwm-leds";
+        lcd_backlight: light { pwms = <&test_pwm 0 PWM_KHZ(1)>; };
+    };
+    mipi_dbi {
+        compatible = "zephyr,mipi-dbi-spi";
+        spi-dev = <&spi0>;
+        dc-gpios = <&gpio0 3 GPIO_ACTIVE_HIGH>;
+        reset-gpios = <&gpio0 13 GPIO_ACTIVE_LOW>;
+        write-only;
+        #address-cells = <1>;
+        #size-cells = <0>;
+        @s31_panel@
+    };
+};
+&sdl_dc { status = "disabled"; };
+&input_sdl_touch { status = "disabled"; };

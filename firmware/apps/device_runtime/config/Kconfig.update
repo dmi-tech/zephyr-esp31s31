@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: Apache-2.0
+menu "Signed firmware delivery"
+depends on BOOTLOADER_MCUBOOT
+
+config DMIS31_UPDATE_PACKET_MS
+    int "Maximum time for one update frame in milliseconds"
+    range 1000 60000
+    default 6000
+
+config DMIS31_UPDATE_SECONDS
+    int "Total transfer deadline in seconds"
+    range 30 900
+    default 180
+
+config DMIS31_AUTO_UPDATE
+    bool "Pull approved images during idle time"
+    depends on NETWORKING && ETH_ESP32 && !WIFI && !DMIS31_LOCAL_WAKE_IDLE
+    depends on RTC_PCF8563 && AUDIO_CODEC && I2S && NET_IPV4_ACD
+    help
+      On signed dialogue boards, use the authenticated update service
+      while muted. Never start a conversation or open RX for an update.
+
+if DMIS31_AUTO_UPDATE
+
+config DMIS31_DISCOVERY_REFRESH
+    bool "Retry Ethernet negotiation once before the first DHCP offer"
+    depends on DMIS31_DHCP_RETRY && DMIS31_LINK_RETRY_10M && PHY_GENERIC_MII
+    help
+      Only on the signed Ethernet dialogue profile. A stable 100BASE-TX
+      link with continuing traffic and unanswered discovery may restart
+      auto-negotiation once. Preserve advertised modes and DHCP validation.
+
+config DMIS31_DISCOVERY_REFRESH_MS
+    int "Uninterrupted unanswered discovery window in milliseconds"
+    depends on DMIS31_DISCOVERY_REFRESH
+    range 15000 90000
+    default 30000
+
+config DMIS31_UPDATE_HOST
+    string "Dedicated OTAFleet DNS name from the deployment catalogue"
+    default ""
+    help
+      Set only from an approved HTTPS site during signing. Use the same
+      trust root as the paired service. Send a separate download credential
+      bound to this origin and image family. Empty uses the paired service.
+
+config DMIS31_SIGNED_PROFILE_OFFSET
+    hex "Previously provisioned record offset within storage"
+    default 0
+
+config DMIS31_SIGNED_CLOCK_OFFSET
+    hex "Reserved one-use factory RTC handoff offset within storage"
+    default 0
+    help
+      Only a physical provisioner may populate an independently checked
+      scratch sector. Zero leaves the feature disabled. The updater has no
+      access to storage and the record never replaces a running RTC.
+
+config DMIS31_UPDATE_IDLE_S
+    int "Minimum uninterrupted idle time before checking for an image"
+    range 10 3600
+    default 60
+
+config DMIS31_UPDATE_POLL_S
+    int "Interval between update checks in seconds"
+    range 60 86400
+    default 1800
+
+endif
+endmenu

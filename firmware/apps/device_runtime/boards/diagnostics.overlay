@@ -1,0 +1,8 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/ {
+    zephyr,user { /delete-property/ spk-en-gpios; };
+    chosen {
+        /delete-property/ zephyr,touch;
+    };
+};
+&ft6336 { status = "disabled"; };

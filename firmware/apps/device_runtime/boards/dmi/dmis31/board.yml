@@ -1,0 +1,6 @@
+board:
+  name: dmis31
+  full_name: DMIS31 (ESP32-S31-WROOM-3-N16R16V)
+  vendor: dmi
+  socs:
+  - name: esp32s31

@@ -1,0 +1,9 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* On the ST7796S select the validated board-specific
+ * write rate. Preserve MADCTL, display size and the audio pin assignments. */
+#ifndef DMIS31_PANEL_SPI_HZ
+#define DMIS31_PANEL_SPI_HZ 4000000
+#endif
+&panel {
+    mipi-max-frequency = <DMIS31_PANEL_SPI_HZ>;
+};

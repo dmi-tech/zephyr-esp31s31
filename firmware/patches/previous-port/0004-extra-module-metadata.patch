@@ -1,0 +1,18 @@
+diff --git a/scripts/zephyr_module.py b/scripts/zephyr_module.py
+index 1a5996ae636..d591df9cb57 100755
+--- a/scripts/zephyr_module.py
++++ b/scripts/zephyr_module.py
+@@ -595,12 +595,11 @@ def process_meta(zephyr_base, west_projs, modules, extra_modules=None,
+ 
+     meta['zephyr'] = zephyr_project
+     meta['workspace'] = {}
++    meta_projects = []
+ 
+     if west_projs is not None:
+         from west.manifest import MANIFEST_REV_BRANCH
+         projects = west_projs['projects']
+-        meta_projects = []
+-
+         manifest_path = projects[0].posixpath
+ 
+         # Special treatment of manifest project

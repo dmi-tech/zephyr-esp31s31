@@ -1,0 +1,115 @@
+DMIS31: measure DHCP delivery, pad acquisition retries and bound backoff.
+
+--- a/subsys/net/ip/net_core.c
++++ b/subsys/net/ip/net_core.c
+@@ -625,8 +625,18 @@
+ 	return ret;
+ }
+ 
++#ifdef CONFIG_DMIS31_DHCP_RETRY
++/* Read-only observation of the first fragment, before the L2 cursor moves. */
++extern void dmis31_lease_frame(struct net_if *iface, const uint8_t *data, size_t len);
++#endif
++
+ static void net_rx(struct net_if *iface, struct net_pkt *pkt)
+ {
++#ifdef CONFIG_DMIS31_DHCP_RETRY
++	if (pkt->buffer) {
++		dmis31_lease_frame(iface, net_pkt_data(pkt), pkt->buffer->len);
++	}
++#endif
+ 	/* Only walk the fragment chain to get the packet length if
+ 	 * someone is going to use it.
+ 	 */
+--- a/subsys/net/lib/dhcpv4/dhcpv4.c
++++ b/subsys/net/lib/dhcpv4/dhcpv4.c
+@@ -44,6 +44,26 @@
+ #define PKT_WAIT_TIME K_MSEC(100)
+ 
+ static K_MUTEX_DEFINE(lock);
++
++#ifdef CONFIG_DMIS31_DHCP_RETRY
++extern void dmis31_lease_match(struct net_if *iface);
++
++/* Preserve a compact first attempt. Some BOOTP relays require the
++ * traditional 300-byte payload even for a short DHCP option list.
++ */
++static size_t dmis31_bootp_padding(uint8_t type, const struct net_if_dhcpv4 *client,
++				  bool has_ciaddr, size_t size)
++{
++	if (has_ciaddr || size >= 300U) {
++		return 0U;
++	}
++	if ((type == NET_DHCPV4_MSG_TYPE_DISCOVER && client->attempts != 0U) ||
++	    (type == NET_DHCPV4_MSG_TYPE_REQUEST && client->state == NET_DHCPV4_REQUESTING)) {
++		return 300U - size;
++	}
++	return 0U;
++}
++#endif
+ 
+ static sys_slist_t dhcpv4_ifaces;
+ static void dhcpv4_timeout(struct k_work *work);
+@@ -356,6 +376,12 @@
+ 	}
+ #endif
+ 
++#ifdef CONFIG_DMIS31_DHCP_RETRY
++	size_t padding = dmis31_bootp_padding(type, &iface->config.dhcpv4, ciaddr != NULL, size);
++
++	size += padding;
++#endif
++
+ 	pkt = net_pkt_alloc_with_buffer(iface, size, NET_AF_INET,
+ 					NET_IPPROTO_UDP, PKT_WAIT_TIME);
+ 	if (!pkt) {
+@@ -445,6 +471,12 @@
+ 	if (!dhcpv4_add_end(pkt)) {
+ 		goto fail;
+ 	}
++#ifdef CONFIG_DMIS31_DHCP_RETRY
++	/* Include PAD after END in both UDP length and checksum. */
++	if (padding != 0U && net_pkt_memset(pkt, DHCPV4_OPTIONS_PAD, padding)) {
++		goto fail;
++	}
++#endif
+ 
+ 	net_pkt_cursor_init(pkt);
+ 
+@@ -572,7 +604,12 @@
+ {
+ 	uint32_t timeout;
+ 
++#ifdef CONFIG_DMIS31_DHCP_RETRY
++	/* Keep long-running discovery defined even after 32 retries. */
++	timeout = DHCPV4_INITIAL_RETRY_TIMEOUT << MIN(dhcpv4->attempts, 4U);
++#else
+ 	timeout = DHCPV4_INITIAL_RETRY_TIMEOUT << dhcpv4->attempts;
++#endif
+ 
+ 	/* Max 64 seconds, see RFC 2131 chapter 4.1 */
+ 	if (timeout < DHCPV4_INITIAL_RETRY_TIMEOUT || timeout > 64) {
+@@ -582,7 +619,13 @@
+ 	/* +1/-1 second randomization */
+ 	timeout += (sys_rand8_get() % 3U) - 1;
+ 
++#ifdef CONFIG_DMIS31_DHCP_RETRY
++	if (dhcpv4->attempts != UINT8_MAX) {
++		dhcpv4->attempts++;
++	}
++#else
+ 	dhcpv4->attempts++;
++#endif
+ 	dhcpv4_set_timeout(dhcpv4, timeout);
+ 
+ 	return timeout;
+@@ -2152,6 +2195,9 @@
+ 		goto drop;
+ 	}
+ 
++#ifdef CONFIG_DMIS31_DHCP_RETRY
++	dmis31_lease_match(iface);
++#endif
+ 	if (msg->hlen != net_if_get_link_addr(iface)->len) {
+ 		NET_DBG("Unexpected hlen (%d)", msg->hlen);
+ 		goto drop;

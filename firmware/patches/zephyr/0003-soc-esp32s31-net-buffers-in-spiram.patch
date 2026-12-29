@@ -1,0 +1,61 @@
+From: DMIS31 board port
+Subject: [PATCH] soc: espressif: esp32s31: network buffer pools in SPIRAM without Wi-Fi
+
+ESP32_WIFI_NET_ALLOC_SPIRAM moves the network stack's .noinit data to
+PSRAM, but the option lives in the Wi-Fi driver's Kconfig, so an
+Ethernet-only build cannot select it, and it also moves the network
+thread stacks, which must not be touched while the cache is off for a
+flash write.
+
+Add SOC_FAMILY_ESPRESSIF_SPIRAM_NET_ALLOC: on ESP32-S31 it links only
+net_pkt.c's .noinit data (net_pkt slabs, net_buf pools and their data)
+into PSRAM; thread stacks and the TCP connection slab stay in internal
+RAM. eth_esp32 copies frames out of its own DMA buffers (DRAM_ATTR),
+so those stay in internal RAM too.
+
+diff --git a/soc/espressif/common/Kconfig.spiram b/soc/espressif/common/Kconfig.spiram
+--- a/soc/espressif/common/Kconfig.spiram	2026-12-15 13:41:40.547204192 +0700
++++ b/soc/espressif/common/Kconfig.spiram	2026-12-15 13:41:40.568973504 +0700
+@@ -34,6 +34,18 @@
+ 	help
+ 	  Runs a memory test on initialization.
+ 
++config SOC_FAMILY_ESPRESSIF_SPIRAM_NET_ALLOC
++	bool "Place the network packet and buffer pools in SPIRAM"
++	depends on SOC_SERIES_ESP32S31
++	depends on NETWORKING
++	help
++	  Link the .noinit data of net_pkt.c (net_pkt slabs, net_buf pools and
++	  their data) into SPIRAM, without the Wi-Fi driver, e.g. for Ethernet.
++	  Unlike ESP32_WIFI_NET_ALLOC_SPIRAM, the network thread stacks stay in
++	  internal RAM, which remains usable while the cache is disabled for a
++	  flash write. Drivers that copy frames out of their own DMA buffers
++	  keep those in internal RAM.
++
+ choice SOC_FAMILY_ESPRESSIF_SPIRAM_MODE
+ 	prompt "Mode (QUAD/OCT/HEX) of SPI RAM chip in use"
+ 	default SOC_FAMILY_ESPRESSIF_SPIRAM_MODE_HEX if SOC_SERIES_ESP32P4
+diff --git a/soc/espressif/esp32s31/default.ld b/soc/espressif/esp32s31/default.ld
+--- a/soc/espressif/esp32s31/default.ld	2026-12-15 13:41:40.547838870 +0700
++++ b/soc/espressif/esp32s31/default.ld	2026-12-15 13:41:40.568893394 +0700
+@@ -856,6 +856,9 @@
+       *libsubsys__net__lib__config.a:*
+       *libsubsys__net__ip.a:*
+       *libsubsys__net.a:* ) .noinit.*)
++#elif defined(CONFIG_SOC_FAMILY_ESPRESSIF_SPIRAM_NET_ALLOC)
++    *(EXCLUDE_FILE(*libsubsys__net__ip.a:net_pkt.c.obj) .noinit)
++    *(EXCLUDE_FILE(*libsubsys__net__ip.a:net_pkt.c.obj) .noinit.*)
+ #else
+     *(.noinit)
+     *(.noinit.*)
+@@ -1157,6 +1160,10 @@
+     *libsubsys__net__lib__config.a:(.noinit .noinit.*)
+     *libsubsys__net__ip.a:(.noinit .noinit.*)
+     *libsubsys__net.a:(.noinit .noinit.*)
++#elif defined(CONFIG_SOC_FAMILY_ESPRESSIF_SPIRAM_NET_ALLOC)
++    /* Only the packet and buffer pools: thread stacks stay in internal RAM,
++     * which remains usable while the cache is off for a flash write. */
++    *libsubsys__net__ip.a:net_pkt.c.obj(.noinit .noinit.*)
+ #endif
+     . = ALIGN(16);
+     *(.ext_ram_noinit.*)

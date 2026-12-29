@@ -1,0 +1,13 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+&flashcontroller0 {
+	reg = <0 DT_SIZE_M(16)>;
+};
+
+&flash0 {
+	reg = <0 DT_SIZE_M(16)>;
+	ranges = <0 0 DT_SIZE_M(16)>;
+	write-block-size = <4>;
+	/delete-node/ partitions;
+};
+
+#include <vendor/espressif/partitions_0x2000_default_16M.dtsi>

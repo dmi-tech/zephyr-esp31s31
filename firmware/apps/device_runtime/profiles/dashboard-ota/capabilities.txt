@@ -1,0 +1,7 @@
+https-ota
+signed-command
+mcuboot-rollback
+hardware-watchdog
+wifi-runtime-configuration
+embedded-web-dashboard
+read-only-local-diagnostics

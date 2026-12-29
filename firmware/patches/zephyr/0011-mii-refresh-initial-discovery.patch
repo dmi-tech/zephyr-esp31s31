@@ -1,0 +1,51 @@
+DMIS31: restart the current advertisement once under the PHY monitor lock.
+
+--- a/drivers/ethernet/phy/phy_mii.c
++++ b/drivers/ethernet/phy/phy_mii.c
+@@ -501,4 +501,46 @@
+ }
+ 
++#ifdef CONFIG_DMIS31_DISCOVERY_REFRESH
++/* Restart the existing advertisement without touching ANAR, clock settings
++ * or the peer. Serialize with link monitoring and vendor page selection. */
++int dmis31_mii_refresh(const struct device *dev, bool (*waiting)(void))
++{
++	struct phy_mii_dev_data *data = dev->data;
++	const uint16_t unsafe = MII_BMCR_RESET | MII_BMCR_LOOPBACK | MII_BMCR_POWER_DOWN |
++				MII_BMCR_ISOLATE | MII_BMCR_AUTONEG_RESTART;
++	uint16_t bmcr;
++	int rc = -EALREADY;
++
++	if (k_mutex_lock(&data->mutex, K_NO_WAIT)) {
++		return -EBUSY;
++	}
++	if (data->autoneg_in_progress || data->refresh_pending || !data->state.is_up ||
++	    !PHY_LINK_IS_SPEED_100M(data->state.speed)) {
++		goto out;
++	}
++	if (phy_mii_reg_read(dev, MII_BMCR, &bmcr) < 0) {
++		rc = -EIO;
++		goto out;
++	}
++	if (!(bmcr & MII_BMCR_AUTONEG_ENABLE) || (bmcr & unsafe) || !waiting()) {
++		goto out;
++	}
++	if (phy_mii_reg_write(dev, MII_BMCR, bmcr | MII_BMCR_AUTONEG_RESTART) < 0) {
++		rc = -EIO;
++		goto out;
++	}
++
++	/* Notify the MAC even if both sides return to the same link mode.
++	 * The monitor publishes the new carrier after negotiation completes. */
++	data->state = (struct phy_link_state){0};
++	invoke_link_cb(dev);
++	k_work_reschedule(&data->monitor_work, K_MSEC(CONFIG_PHY_MONITOR_PERIOD));
++	rc = 0;
++out:
++	k_mutex_unlock(&data->mutex);
++	return rc;
++}
++#endif
++
+ static int phy_mii_link_cb_set(const struct device *dev, phy_callback_t cb,
+ 			       void *user_data)

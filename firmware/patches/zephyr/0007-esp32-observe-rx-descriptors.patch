@@ -1,0 +1,42 @@
+DMIS31: count descriptor status before discarding damaged frames.
+
+--- a/drivers/ethernet/eth_esp32.c
++++ b/drivers/ethernet/eth_esp32.c
+@@ -338,6 +338,21 @@
+ 	return desc_iter;
+ }
+ 
++#if defined(CONFIG_DMIS31_RX_TRACE)
++/* Only the opt-in, directly provisioned DMIS31 image calls this. The
++ * regular error path below still discards every bad descriptor locally.
++ */
++extern void dmis31_rx_sample(const uint8_t *header, uint32_t len,
++                            bool error, bool crc, bool receive, bool overflow);
++
++void dmis31_dma_diagnostics(const struct device *dev, bool active)
++{
++	struct eth_esp32_dev_data *data = dev->data;
++
++	emac_ll_forward_err_frame_enable(data->hal.dma_regs, active);
++}
++#endif
++
+ /*
+  * Validate the length of a complete frame. Returns the payload length to
+  * copy, or 0 if the frame is faulty (in which case it has been dropped).
+@@ -353,6 +368,15 @@
+ {
+ 	uint32_t ret_len;
+ 
++#if defined(CONFIG_DMIS31_RX_TRACE)
++	uint32_t bytes = last_desc->RDES0.FrameLength;
++	uint32_t n = bytes > ETH_CRC_LENGTH ? bytes - ETH_CRC_LENGTH : 0;
++
++	dmis31_rx_sample(ADDR_DMA_TO_CPU(first_desc->Buffer1Addr),
++			 MIN(n, (uint32_t)CONFIG_ETH_ESP32_DMA_BUFFER_SIZE),
++			 last_desc->RDES0.ErrSummary, last_desc->RDES0.CRCErr,
++			 last_desc->RDES0.ReceiveErr, last_desc->RDES0.OverflowErr);
++#endif
+ 	if (last_desc->RDES0.ErrSummary) {
+ 		eth_esp32_drop_rx_frame(dev_data, first_desc, last_desc);
+ 		return 0;

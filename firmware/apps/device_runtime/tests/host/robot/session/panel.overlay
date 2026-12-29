@@ -1,0 +1,15 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/ {
+    chosen {
+        zephyr,display = &screen;
+        /delete-property/ zephyr,touch;
+    };
+    zephyr,user { dmi-boot-talk = <1>; };
+    screen: screen {
+        compatible = "zephyr,dummy-dc";
+        width = <480>;
+        height = <320>;
+    };
+};
+&sdl_dc { status = "disabled"; };
+&input_sdl_touch { status = "disabled"; };

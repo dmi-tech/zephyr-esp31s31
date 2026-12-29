@@ -1,0 +1,34 @@
+diff --git a/subsys/net/lib/websocket/websocket.c b/subsys/net/lib/websocket/websocket.c
+--- a/subsys/net/lib/websocket/websocket.c
++++ b/subsys/net/lib/websocket/websocket.c
+@@ -1051,13 +1051,6 @@
+ 
+ 		if ((ctx->parser_state == WEBSOCKET_PARSER_STATE_OPCODE) ||
+ 		    (payload.count >= payload.size)) {
+-			if (remaining != NULL) {
+-				*remaining = ctx->parser_remaining;
+-			}
+-			if (message_type != NULL) {
+-				*message_type = ctx->message_type;
+-			}
+-
+ 			size_t left = ctx->recv_buf.count - parsed_count;
+ 
+ 			if (left > 0) {
+@@ -1070,6 +1063,16 @@
+ 		ctx->recv_buf.count -= parsed_count;
+ 
+ 	} while (true);
++
++	/* A TCP pause can return a partial payload via the EAGAIN path above.
++	 * Report frame metadata on that path too, before unmasking and return.
++	 */
++	if (remaining != NULL) {
++		*remaining = ctx->parser_remaining;
++	}
++	if (message_type != NULL) {
++		*message_type = ctx->message_type;
++	}
+ 
+ 	/* Unmask the data */
+ 	if (ctx->masked) {

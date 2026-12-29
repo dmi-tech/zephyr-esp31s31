@@ -1,0 +1,136 @@
+/*
+ * DMIS31 pin map, taken from the board DTS of the Linux BSP
+ * (arch/riscv/boot/dts/espressif/esp32s31-dmis31.dts).
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+#include <zephyr/dt-bindings/pinctrl/esp32s31-pinctrl.h>
+
+&pinctrl {
+	/* Console, CP2102 bridge */
+	uart0_default: uart0_default {
+		group1 {
+			pinmux = <UART0_TX_GPIO58>;
+			output-high;
+		};
+		group2 {
+			pinmux = <UART0_RX_GPIO59>;
+			bias-pull-up;
+		};
+	};
+
+	/* RS485 (THVD1450). DE/RE# on GPIO2 is a plain GPIO (modbus de-gpios). */
+	uart1_default: uart1_default {
+		group1 {
+			pinmux = <UART1_TX_GPIO6>;
+			output-high;
+		};
+		group2 {
+			pinmux = <UART1_RX_GPIO7>;
+			bias-pull-up;
+		};
+	};
+
+	/* H1 EXT_UART: TX pin 9 (GPIO35), RX pin 11 (GPIO38) */
+	uart2_default: uart2_default {
+		group1 {
+			pinmux = <UART2_TX_GPIO35>;
+			output-high;
+		};
+		group2 {
+			pinmux = <UART2_RX_GPIO38>;
+			bias-pull-up;
+		};
+	};
+
+	/* I2C0, shared by the PCF8563 RTC and H1 pins 7/8; external pull-ups */
+	i2c0_default: i2c0_default {
+		group1 {
+			pinmux = <I2C0_SDA_GPIO0>,
+				 <I2C0_SCL_GPIO1>;
+			bias-pull-up;
+			drive-open-drain;
+			output-high;
+		};
+	};
+
+	/* CAN FD, TWAI0 */
+	twai0_default: twai0_default {
+		group1 {
+			pinmux = <TWAI0_TX_GPIO4>;
+			output-high;
+		};
+		group2 {
+			pinmux = <TWAI0_RX_GPIO5>;
+			bias-pull-up;
+		};
+	};
+
+	/* WS2812B (LED2) on GPIO17. GPIO17 sits in the CNNT dedicated-pad block
+	 * with the RMII inputs: never clear DED_SEL (0x205883F4 bit 1).
+	 */
+	rmt_default: rmt_default {
+		group1 {
+			pinmux = <RMT_OUT0_GPIO17>;
+		};
+	};
+
+	/* H1 SPI2 (LCD + h1 test): MOSI pin 16 (GPIO36), MISO pin 15 (GPIO37),
+	 * SCK pin 18 (GPIO40). CS pin 17 (GPIO43) is a GPIO chip select.
+	 */
+	spim2_default: spim2_default {
+		group1 {
+			pinmux = <SPIM2_MOSI_GPIO36>,
+				 <SPIM2_SCLK_GPIO40>;
+		};
+		group2 {
+			pinmux = <SPIM2_MISO_GPIO37>;
+			bias-pull-up;
+		};
+	};
+
+	/* SD slot on SPI3: SCK GPIO24 (SD CLK), MOSI GPIO25 (SD CMD),
+	 * MISO GPIO20 (SD DAT0, pulled up as the card's DO needs).
+	 */
+	spim3_default: spim3_default {
+		group1 {
+			pinmux = <SPIM3_MOSI_GPIO25>,
+				 <SPIM3_SCLK_GPIO24>;
+		};
+		group2 {
+			pinmux = <SPIM3_MISO_GPIO20>;
+			bias-pull-up;
+		};
+	};
+
+	/* LEDC ch0: H1 pin 13 (GPIO39, LCD backlight/PWM); ch1: buzzer (GPIO16) */
+	ledc0_default: ledc0_default {
+		group1 {
+			pinmux = <LEDC_CH0_GPIO39>,
+				 <LEDC_CH1_GPIO16>;
+			output-enable;
+		};
+	};
+
+	/* Ethernet SMI through the GPIO matrix */
+	mdio_default: mdio_default {
+		group1 {
+			pinmux = <SMI_MDC_GPIO10>,
+				 <SMI_MDIO_GPIO11>;
+		};
+	};
+
+	/* RMII data and clock pads; the Ethernet driver applies these itself */
+	rmii_default: rmii_default {
+		group1 {
+			pinmux = <RMII_CLK_GPIO13>,
+				 <RMII_TX_EN_GPIO12>,
+				 <RMII_TXD0_GPIO8>,
+				 <RMII_TXD1_GPIO9>,
+				 <RMII_CRS_DV_GPIO15>,
+				 <RMII_RXD0_GPIO19>,
+				 <RMII_RXD1_GPIO18>;
+		};
+	};
+};

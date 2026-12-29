@@ -1,0 +1,64 @@
+diff --git a/mcux/mcux-sdk-ng/drivers/usdhc/fsl_usdhc.c b/mcux/mcux-sdk-ng/drivers/usdhc/fsl_usdhc.c
+index 0ad889073738cf7ced4f0e88c98523e47a547810..13294ff7082cf28690faeb5cfb300f62fe2f0c45 100644
+--- a/mcux/mcux-sdk-ng/drivers/usdhc/fsl_usdhc.c
++++ b/mcux/mcux-sdk-ng/drivers/usdhc/fsl_usdhc.c
+@@ -7,6 +7,11 @@
+  */
+ 
+ #include "fsl_usdhc.h"
++
++/* The Zephyr adapter supplies a weak no-op implementation.  A board HIL
++ * application may override it to identify a blocking hardware hand-off
++ * without relying on the controller's UART or logging subsystem. */
++extern void imx_usdhc_init_trace(uint32_t stage);
+ #if defined(FSL_SDK_ENABLE_DRIVER_CACHE_CONTROL) && FSL_SDK_ENABLE_DRIVER_CACHE_CONTROL
+ #include "fsl_cache.h"
+ #endif /* FSL_SDK_ENABLE_DRIVER_CACHE_CONTROL */
+@@ -855,27 +860,39 @@ void USDHC_Init(USDHC_Type *base, const usdhc_config_t *config)
+     assert(config->writeBurstLen <= 16U);
+ #endif
+     uint32_t proctl, sysctl, wml;
++    imx_usdhc_init_trace(0x3121U);
+ #if (!(defined(FSL_SDK_DISABLE_DRIVER_CLOCK_CONTROL) && FSL_SDK_DISABLE_DRIVER_CLOCK_CONTROL)) || \
+     ((defined(FSL_FEATURE_USDHC_HAS_RESET) && FSL_FEATURE_USDHC_HAS_RESET))
+     uint32_t instance = USDHC_GetInstance(base);
++    imx_usdhc_init_trace(0x3122U);
+ #endif
+ 
+ #if !(defined(FSL_SDK_DISABLE_DRIVER_CLOCK_CONTROL) && FSL_SDK_DISABLE_DRIVER_CLOCK_CONTROL)
+     /* Enable USDHC clock. */
++#if !defined(CONFIG_SOC_MIMX9352_A55)
+     CLOCK_EnableClock(s_usdhcClock[instance]);
++#else
++    /* TF-A/U-Boot already enabled this access-controlled gate.  A55 writes
++     * to the CCM LPCG register stall after the secure-world hand-off. */
++    (void)instance;
++#endif
++    imx_usdhc_init_trace(0x3123U);
+ #endif
+ 
+ #if (defined(FSL_FEATURE_USDHC_HAS_RESET) && FSL_FEATURE_USDHC_HAS_RESET)
+     /* Reset the USDHC module */
+     RESET_PeripheralReset(s_usdhcResets[instance]);
+ #endif
++    imx_usdhc_init_trace(0x3124U);
+ 
+     /* Reset ALL USDHC. */
+     base->SYS_CTRL |= USDHC_SYS_CTRL_RSTA_MASK | USDHC_SYS_CTRL_RSTC_MASK | USDHC_SYS_CTRL_RSTD_MASK;
++    imx_usdhc_init_trace(0x3125U);
+ 
+     proctl = base->PROT_CTRL;
+     wml    = base->WTMK_LVL;
+     sysctl = base->SYS_CTRL;
++    imx_usdhc_init_trace(0x3126U);
+ 
+     proctl &= ~(USDHC_PROT_CTRL_EMODE_MASK | USDHC_PROT_CTRL_DMASEL_MASK);
+     /* Endian mode*/
+@@ -911,6 +928,7 @@ void USDHC_Init(USDHC_Type *base, const usdhc_config_t *config)
+     base->INT_STATUS_EN = kUSDHC_AllInterruptFlags;
+     base->INT_SIGNAL_EN = 0UL;
+     base->INT_STATUS    = kUSDHC_AllInterruptFlags;
++    imx_usdhc_init_trace(0x3127U);
+ }
+ 
+ /*!
