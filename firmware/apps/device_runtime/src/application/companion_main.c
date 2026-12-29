@@ -6,6 +6,7 @@
 #include "voice_link.h"
 #include "link_status.h"
 #include "dmi_edge.h"
+#include "dmi_audio.h"
 #ifdef CONFIG_DMIS31_LOCAL_WAKE_IDLE
 #include "local_wake.h"
 #endif
@@ -46,6 +47,11 @@ BUILD_ASSERT(CONFIG_DMIS31_AUDIO_THREAD_PRIORITY < CONFIG_DMIS31_SESSION_THREAD_
 BUILD_ASSERT(CONFIG_DMIS31_SESSION_THREAD_PRIORITY < CONFIG_NUM_PREEMPT_PRIORITIES);
 #ifdef CONFIG_DMIS31_TURN_AUDIO
 BUILD_ASSERT(CONFIG_DMIS31_PLAYBACK_PREROLL <= OUTPUT_DEPTH);
+#if CONFIG_DMIS31_UPLINK_FRAMES > 1
+/* Reserve one batch in addition to the longest permitted short write. */
+BUILD_ASSERT(INPUT_DEPTH * DMI_AUDIO_FRAME_MS >= CONFIG_DMIS31_SEND_MS +
+             CONFIG_DMIS31_UPLINK_FRAMES * DMI_AUDIO_FRAME_MS);
+#endif
 #endif
 struct captured {
     int16_t mic[DMI_VOICE_SAMPLES], reference[DMI_VOICE_SAMPLES];

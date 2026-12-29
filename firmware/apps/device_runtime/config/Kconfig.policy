@@ -146,7 +146,7 @@ config DMIS31_REPLY_POLL_MS
 
 config DMIS31_INPUT_FRAMES
     int "Capture queue capacity in audio periods"
-    range 4 64
+    range 4 128
     default 20
 
 config DMIS31_OUTPUT_FRAMES

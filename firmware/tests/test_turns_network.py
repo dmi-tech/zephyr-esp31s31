@@ -33,7 +33,10 @@ class TurnsNetwork(unittest.TestCase):
             return int(re.search(r"default (\d+)", stanza)[1])
         period = int(re.search(r"#define IX_FRAME_MS (\d+)", frame)[1])
         capacity = period * value("DMIS31_INPUT_FRAMES")
-        self.assertGreaterEqual(capacity, value("DMIS31_SEND_MS") + period)
+        self.assertGreaterEqual(capacity, value("DMIS31_SEND_MS") + period * value("DMIS31_UPLINK_FRAMES"))
+        self.assertGreater(value("DMIS31_SEND_MS"), 1001)
+        for size in (64, 128):
+            check_extra(OFFSET + f"\nCONFIG_DMIS31_INPUT_FRAMES={size}", PROFILE)
 
     def test_dns_socket_binding_requires_interface_names(self):
         resolved = OFFSET + "\nCONFIG_NET_DHCPV4_DNS_SERVER_VIA_INTERFACE=y"
@@ -53,7 +56,7 @@ class TurnsNetwork(unittest.TestCase):
         for invalid in ('STATUS_LABEL="bad%s"', 'STATUS_LABEL="longer_than_limit"',
                         'STATUS_LABEL=""', 'OFFLINE_IDLE=0', 'OFFLINE_IDLE=65',
                         'LESSON_HOLD_MS=5000', 'FIRST_RETRY_MS=9000',
-                        'TRIAL_TIMEOUT_MS=40000', 'INPUT_FRAMES=65', 'MIC_SETTLE_BLOCKS=0',
+                        'TRIAL_TIMEOUT_MS=40000', 'INPUT_FRAMES=129', 'MIC_SETTLE_BLOCKS=0',
                         'MIC_START_RETRIES=4', 'MIC_RETRY_MS=251', 'MIC_FILTER_DB=21',
                         'I2S_RX_MS=1', 'I2S_TX_MS=0'):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):

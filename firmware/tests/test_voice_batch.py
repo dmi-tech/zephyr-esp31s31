@@ -43,6 +43,7 @@ static int sys_csrand_get(void *key, size_t n) {memset(key, ++key_id, n);return 
 static int zsock_send(int fd,const void *data,size_t len,int flags) {
     assert(fd==tcp && flags==ZSOCK_MSG_DONTWAIT);
     if (inject==1) {inject=0;errno=EAGAIN;return -1;}
+    if (inject==4) {inject=0;now+=1001;errno=EAGAIN;return -1;}
     if (inject==2) {errno=ENOTCONN;return -1;}
     if (inject==3) {now+=CONFIG_DMIS31_SEND_MS;errno=EAGAIN;return -1;}
     ++writes;
@@ -116,11 +117,22 @@ int main(void) {
         assert(failed==(unsigned)(i==2 ? ENOTCONN : ETIMEDOUT));
         assert(!link_send(frame,32));
     }
+    frame[3]=2;write_failed=false;inject=4;
+    assert(link_send(frame,80));
+    frame[3]=3;
+    if (CONFIG_DMIS31_SEND_MS > 1001) {
+        assert(link_send(frame,32) && count==6 && controls==3 && !uplink.used);
+    } else {
+        assert(!link_send(frame,32) && count==5 && controls==2 && failed==ETIMEDOUT);
+    }
 }
 """
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp) / "test"
-            subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-x", "c",
+            for deadline in (1000, 2200):
+                source = unit.replace("#define CONFIG_DMIS31_SEND_MS 1000",
+                                      f"#define CONFIG_DMIS31_SEND_MS {deadline}")
+                subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-x", "c",
                             "-I", APP / "include/audio", "-I", APP / "include/network",
-                            "-", "-o", exe], input=unit, check=True, text=True)
-            subprocess.run([exe], check=True, timeout=5)
+                            "-", "-o", exe], input=source, check=True, text=True)
+                subprocess.run([exe], check=True, timeout=5)
