@@ -1,0 +1,30 @@
+# Local west workspace, SDK and build output
+/.west/
+/.venv/
+/zephyr/
+/modules/
+/bootloader/
+/tools/
+/build/
+/.local/
+**/__pycache__/
+*.py[cod]
+.venv/
+.ruff_cache/
+.pytest_cache/
+.gitnexus/
+graphify-out/
+
+# Keep credentials, provisioning and offline data outside the checkout.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.vpk
+*.VPK
+*.onnx
+/secrets/
+/keys/
